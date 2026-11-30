@@ -5,6 +5,7 @@ import {promisify} from 'node:util';
 import {access} from 'node:fs/promises';
 import path from 'node:path';
 import { compactArtwork } from './compact-artwork.mjs';
+import { readLocalSnapshot } from './local-snapshot.mjs';
 
 class LocalizedError extends Error {
   constructor(messageKey) { super(translations.createTranslator('en')(messageKey)); this.messageKey = messageKey; }
@@ -239,6 +240,17 @@ var Spotifast = class {
         queuedArgs[1] = String(Math.min(100, fresh.reduce((sum, part) => sum + part.amount, 0)));
       }
       if (['next', 'previous', 'play-uri', 'transfer'].includes(queuedArgs[0])) this.trackRevision++;
+      if (snapshot && queuedArgs.length === 2 && queuedArgs[1] === '--raw') {
+        try {
+          const raw = await readLocalSnapshot(exe);
+          if (raw !== undefined) {
+            parseNowPlaying(raw);
+            return raw;
+          }
+        } catch {
+          // The CLI remains compatible with older and unavailable local channels.
+        }
+      }
       // Only the short-lived status CLI gets the smaller budget; writes stay serialized.
       const { stdout } = await this.executeFile(exe, queuedArgs, { windowsHide: true, timeout: snapshot ? 1000 : 5000, maxBuffer: 1024 * 1024, encoding: "utf8", shell: false });
       return stdout;

@@ -14,7 +14,7 @@ export function createRuntime(streamDeck, {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
   const feedbackWrites = new Map();
-  let state, online = false, refreshing, refreshAgain = false, configured = false, configuration = 0;
+  let state, online = false, refreshing, refreshAgain = false, readingStatus = false, configured = false, configuration = 0;
   let lastError = '', uiSession = 0, refreshTimer;
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
   let diagnosticOnline = false, diagnosticHasPlayback = false;
@@ -396,6 +396,7 @@ export function createRuntime(streamDeck, {
         const config = configuration;
         const retry = retryRevision;
         const previous = state, wasOnline = online;
+        readingStatus = true;
         try {
           const next = await client.snapshot();
           if (!started || !visible.size) break;
@@ -416,7 +417,7 @@ export function createRuntime(streamDeck, {
           const message = error.message ?? t('unavailable');
           if (message !== lastError) streamDeck.logger.warn(t('unavailable'));
           lastError = message;
-        }
+        } finally { readingStatus = false; }
         const entries = [...visible.values()].filter(entry => needsStatusRender(entry, previous, wasOnline));
         if (entries.length) await renderEntries(entries);
         else await renderPreview();
@@ -612,7 +613,8 @@ export function createRuntime(streamDeck, {
   });
   streamDeck.actions.onWillAppear(event => {
     visible.set(event.action.id, { action: event.action, settings: event.payload.settings ?? {} });
-    refresh().catch(report);
+    // A pending read will include this entry when it selects what to render.
+    if (!readingStatus) refresh().catch(report);
   });
   streamDeck.actions.onWillDisappear(event => {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);

@@ -274,6 +274,16 @@ var Spotifast = class {
   }
   async readDevicesOnce(exe, current) {
     if (!current()) throw new LocalizedError('deviceStale');
+    let devices;
+    try {
+      const raw = await this.#readLocalSnapshot(exe, { inventory: true, valid: current });
+      if (raw !== undefined) devices = parseDevices(raw);
+    } catch {
+      // Older installations and invalid local replies still use the bounded CLI read.
+    }
+    if (!current()) throw new LocalizedError('deviceStale');
+    if (devices) return devices;
+
     const result = await this.executeFile(exe, ['devices', '--raw'], { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false });
     if (!current()) throw new LocalizedError('deviceStale');
     return parseDevices(result.stdout);

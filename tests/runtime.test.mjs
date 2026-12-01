@@ -744,6 +744,61 @@ test('a failed first caption write is retried without waiting for another poll',
   api.stop();
 });
 
+test('a failed preview write is retried during an otherwise stationary caption hold', async () => {
+  let clock = 0;
+  const { api, client, sdk, messages, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) { return String(scrollOffset(72, options.elapsedMs)); },
+    async scrollingTextWidths() { return [72]; }
+  } });
+  const action = key();
+  const settings = { showRemaining: false };
+  api.visible.set(action.id, { action, settings });
+  client.data.title = 'A scrolling caption';
+  await api.refresh();
+  select(action);
+  const send = sdk.ui.sendToPropertyInspector;
+  sdk.ui.sendToPropertyInspector = async () => { throw new Error('Preview write failed'); };
+  await assert.rejects(api.inspectorRequest({ action, payload: { type: 'preview', settings } }), /Preview write failed/);
+  sdk.ui.sendToPropertyInspector = send;
+  assert.deepEqual(messages, []);
+
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(100), [100]);
+  assert.deepEqual(messages.map(message => message.image), ['0']);
+  assert.deepEqual(await advance(1800), []);
+  api.stop();
+});
+
+test('a rejected preview write does not end animation while the key write is pending', async () => {
+  let clock = 0;
+  const { api, client, sdk, errors, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) { return String(scrollOffset(72, options.elapsedMs)); },
+    async scrollingTextWidths() { return [72]; }
+  } });
+  const action = key();
+  const settings = { showRemaining: false };
+  api.visible.set(action.id, { action, settings });
+  client.data.title = 'A scrolling caption';
+  await api.refresh();
+  select(action);
+  await api.inspectorRequest({ action, payload: { type: 'preview', settings } });
+
+  const waiting = deferred();
+  action.setImage = () => waiting.promise;
+  sdk.ui.sendToPropertyInspector = async () => { throw new Error('Preview write failed'); };
+  const [[timer, callback]] = animationTimers;
+  clock = timer.at;
+  animationTimers.delete(timer);
+  const frame = callback();
+  await flush();
+  assert.equal(errors.at(-1)?.message, 'Preview write failed');
+  assert.equal(animationTimers.size, 0);
+  waiting.resolve();
+  await frame;
+  assert.deepEqual([...animationTimers.keys()].map(id => id.at), [2000]);
+  api.stop();
+});
+
 test('paused captions skip both holds and resume on the next movement tick independently', async () => {
   let clock = 0;
   const frames = [];

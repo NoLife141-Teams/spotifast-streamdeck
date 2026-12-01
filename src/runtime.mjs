@@ -231,7 +231,7 @@ export function createRuntime(streamDeck, {
       scrollOffset(width, at - captionStartedAt) !== entry.scrollOffsets?.[index]);
     if (first <= clock && (captionChanged(clock) || (state.state === 'playing' && clockChanged(clock)))) return clock;
     const next = nextTick(clock);
-    let deadline = Infinity;
+    let deadline = entry.previewRetryAt ?? Infinity;
     // A rendered caption can hold at either end. Find the first changed
     // quantized frame on its existing 100 ms lane, even on wide tracks.
     for (let index = 0; index < scrollWidths.length; index++) {
@@ -267,8 +267,11 @@ export function createRuntime(streamDeck, {
     const request = preview;
     const animatePreview = request && currentInspector(request.token) && artworkAnimationDeadline(request, clock) <= clock;
     for (const entry of entries) entry.lastAnimationAt = clock;
-    if (animatePreview) request.lastAnimationAt = clock;
-    const frame = Promise.all([renderEntries(entries, undefined, undefined, false), animatePreview && renderPreview()]);
+    if (animatePreview) {
+      request.lastAnimationAt = clock;
+      if (request.previewRetryAt <= clock) request.previewRetryAt = undefined;
+    }
+    const frame = Promise.all([renderEntries(entries, undefined, undefined, false), animatePreview && renderPreview().catch(report)]);
     animating = frame.finally(() => { animating = undefined; updateAnimationTimer(); });
     return animating;
   }
@@ -465,11 +468,25 @@ export function createRuntime(streamDeck, {
     }
     if (!currentPreview()) return;
     const messageKey = !connected ? 'previewOffline' : !snapshot.title || snapshot.state === 'stopped' ? 'previewNoPlayback' : 'previewLive';
-    if (request.image === image && request.messageKey === messageKey) return;
-    await sendStatus(request.token, { type: 'preview', online: connected, image, messageKey });
+    if (request.image !== image || request.messageKey !== messageKey) {
+      try {
+        await sendStatus(request.token, { type: 'preview', online: connected, image, messageKey });
+      } catch (error) {
+        if (connected && currentPreview()) {
+          // The frame was measured but never delivered. Retry during the hold.
+          request.previewRetryAt = now() + 100;
+          updateAnimationTimer();
+        }
+        throw error;
+      }
+    }
     if (currentPreview()) {
       request.image = image;
       request.messageKey = messageKey;
+      if (request.previewRetryAt !== undefined) {
+        request.previewRetryAt = undefined;
+        updateAnimationTimer();
+      }
     }
   }
   async function previewRequest(event) {

@@ -9,9 +9,10 @@ import { Spotifast, parseNowPlaying } from '../src/core.mjs';
 import { createLocalSnapshotReader } from '../src/local-snapshot.mjs';
 
 const token = 'a'.repeat(64);
-const snapshot = (state, title) => [state, title, 'Artist', 'Album', '1500', '120000', '45', 'off', 'off', '', 'no', 'Speaker'].join('\t');
+const snapshot = (state, title, { position = '1500', device = 'Speaker' } = {}) =>
+  [state, title, 'Artist', 'Album', position, '120000', '45', 'off', 'off', '', 'no', device].join('\t');
 
-async function fixture(t, { useJunction = false } = {}) {
+async function fixture(t, { useJunction = false, cliStatus = snapshot('paused', 'CLI fallback') } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'spotifast-local-snapshot-'));
   const previous = process.env.LOCALAPPDATA;
   t.after(async () => {
@@ -35,7 +36,7 @@ async function fixture(t, { useJunction = false } = {}) {
   const calls = [];
   const client = new Spotifast({ executeFile: async (exe, args) => {
     calls.push({ exe, args });
-    return { stdout: snapshot('paused', 'CLI fallback') };
+    return { stdout: args[0] === 'now-playing' ? cliStatus : '' };
   } });
   return { client, calls, executable, descriptor };
 }
@@ -214,4 +215,120 @@ test('custom and portable executables keep using their own CLI', windowsOnly, as
   assert.equal((await client.snapshot()).title, 'CLI fallback');
   assert.equal(requests.length, 1);
   assert.deepEqual(calls.map(call => call.exe), [executable, custom]);
+});
+
+test('seek and restart read local status inside the queue and only launch the seek command', windowsOnly, async t => {
+  const { client, calls, executable, descriptor } = await fixture(t);
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  const fresh = snapshot('paused', 'Track', { position: '42500' });
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${fresh}\n`));
+  for (const args of [['seek', '10'], ['seek', '-10'], ['seek-to', '0']]) {
+    await client.seek(args, { snapshot: sampled, ageMs: 0 });
+  }
+  assert.deepEqual(requests, Array(3).fill(`${token}\nspotifast:nowplaying\n`));
+  assert.deepEqual(calls, ['52', '32', '0'].map(target => ({ exe: executable, args: ['seek-to', target] })));
+});
+
+test('seek falls back after missing, malformed or stalled local replies and for portable installations', windowsOnly, async t => {
+  const cliStatus = snapshot('paused', 'Track', { position: '42500' });
+  const { client, calls, executable, descriptor } = await fixture(t, { cliStatus });
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  const seek = () => client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0 });
+  await seek(); // No descriptor.
+  const malformed = await listen(t, descriptor, socket => socket.end('spotifast:now unexpected\n'));
+  await seek();
+  const stalled = await listen(t, descriptor, () => {});
+  await seek();
+  await writeFile(path.join(path.dirname(executable), 'spotifast-portable.txt'), 'spotifast-portable-v1');
+  await seek();
+  assert.equal(malformed.length, 1);
+  assert.equal(stalled.length, 1);
+  assert.deepEqual(calls, Array.from({ length: 4 }, () => [
+    { exe: executable, args: ['now-playing', '--raw'] },
+    { exe: executable, args: ['seek-to', '52'] }
+  ]).flat());
+});
+
+test('seek falls back when a playing local snapshot has malformed timing', windowsOnly, async t => {
+  const cliStatus = snapshot('paused', 'Track', { position: '42500' });
+  const { client, calls, executable, descriptor } = await fixture(t, { cliStatus });
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  const malformed = snapshot('playing', 'Track', { position: 'invalid' });
+  let localStatus = malformed;
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${localStatus}\n`));
+  const seek = () => client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0 });
+  await seek();
+
+  localStatus = 'stopped';
+  await assert.rejects(seek(), { messageKey: 'seekStale' });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(calls, [
+    { exe: executable, args: ['now-playing', '--raw'] },
+    { exe: executable, args: ['seek-to', '52'] }
+  ]);
+});
+
+test('the seek status deadline includes installation and descriptor filesystem reads', windowsOnly, async t => {
+  const { executable, descriptor } = await fixture(t);
+  const reply = snapshot('playing', 'Track');
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${reply}\n`));
+  for (const slowOperation of ['realpath', 'readFile']) {
+    let finish;
+    const delayed = new Promise(resolve => { finish = resolve; });
+    const files = { access, readFile, realpath };
+    const original = files[slowOperation];
+    files[slowOperation] = async (...args) => {
+      await delayed;
+      return original(...args);
+    };
+    const timeout = setTimeout(finish, 1500);
+    try {
+      const local = createLocalSnapshotReader({ files });
+      await assert.rejects(local(executable, { recheckInstallation: true }), /local seek status timed out/);
+    } finally {
+      clearTimeout(timeout);
+      finish();
+    }
+  }
+
+  const recovered = createLocalSnapshotReader();
+  assert.equal(await recovered(executable), reply + '\n');
+  assert.equal(requests.length, 1);
+});
+
+test('seek sends no command when neither status transport returns a valid reply', windowsOnly, async t => {
+  const { client, calls, executable, descriptor } = await fixture(t, { cliStatus: 'invalid CLI response' });
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  await listen(t, descriptor, socket => socket.end('spotifast:now invalid local response\n'));
+  await assert.rejects(client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0 }), { messageKey: 'unknownResponse' });
+  assert.deepEqual(calls, [{ exe: executable, args: ['now-playing', '--raw'] }]);
+});
+
+test('seek refuses a changed track or device reported by the local status read', windowsOnly, async t => {
+  const { client, calls, descriptor } = await fixture(t);
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  let fresh = snapshot('playing', 'New track');
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${fresh}\n`));
+  await assert.rejects(client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0 }), { messageKey: 'seekStale' });
+  fresh = snapshot('playing', 'Track', { device: 'New device' });
+  await assert.rejects(client.seek(['seek-to', '0'], { snapshot: sampled, ageMs: 0 }), { messageKey: 'seekStale' });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(calls, []);
+});
+
+test('seek rechecks configuration and action validity before falling back after local I/O', windowsOnly, async t => {
+  const { client, calls, descriptor } = await fixture(t);
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  let valid = true;
+  let invalidate = () => client.configure();
+  const requests = await listen(t, descriptor, socket => {
+    invalidate();
+    socket.end('spotifast:now unexpected\n');
+  });
+  const seek = () => client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0, valid: () => valid });
+  await assert.rejects(seek(), { messageKey: 'seekStale' });
+  invalidate = () => { valid = false; };
+  await assert.rejects(seek(), { messageKey: 'seekStale' });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(calls, []);
 });

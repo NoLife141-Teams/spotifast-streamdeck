@@ -50,7 +50,7 @@ async function runtime(options = {}) {
   return { api, client, sdk, callbacks, messages, warnings, errors, select, timeouts, animationTimers };
 }
 
-test('warm artwork refreshes render once and only a new key receives the cached cover', async () => {
+test('warm artwork refreshes skip the renderer and only a new key receives the cached cover', async () => {
   let requests = 0;
   const frames = [];
   const { api, client } = await runtime({ artwork: { async get() { requests++; return 'cover'; } }, artworkRenderer: {
@@ -60,12 +60,82 @@ test('warm artwork refreshes render once and only a new key receives the cached 
   const first = key('nowplaying', 'first'); api.visible.set(first.id, { action: first, settings: {} });
   await api.refresh(); await flush(); frames.length = 0;
   for (let i = 0; i < 20; i++) { await api.refresh(); await flush(); }
-  assert.equal(frames.length, 20); assert.equal(requests, 1);
+  assert.equal(frames.length, 0); assert.equal(requests, 1);
   const firstWrites = first.images.length;
   const added = key('nowplaying', 'added'); api.visible.set(added.id, { action: added, settings: {} });
   frames.length = 0; await api.refresh(); await flush();
-  assert.equal(requests, 2); assert.equal(frames.length, 3, 'Two metadata renders, then only the new key receives the cover');
+  assert.equal(requests, 2); assert.equal(frames.length, 2, 'Only the new key renders its initial frame and the cached cover');
   assert.equal(first.images.length, firstWrites); assert.equal(added.images.at(-1), 'cover'); api.stop();
+});
+
+test('Now Playing polls skip held captions but render a changed scroll offset', async () => {
+  let clock = 0;
+  const frames = [];
+  const { api, client } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(_cover, _title, _artists, { elapsedMs }) {
+      const offset = scrollOffset(120, elapsedMs);
+      frames.push(offset);
+      return String(offset);
+    },
+    async scrollingTextWidths() { return [120]; }
+  } });
+  const action = key();
+  client.data.title = 'Long title';
+  api.visible.set(action.id, { action, settings: { showRemaining: false } });
+  await api.refresh();
+  clock = 1500; await api.refresh();
+  assert.deepEqual(frames, [0]);
+  clock = 2100; await api.refresh();
+  assert.deepEqual(frames, [0, scrollOffset(120, 2100)]);
+  assert.notEqual(action.images.at(-1), '0');
+  api.stop();
+});
+
+test('a skipped artwork poll still resets the playback interpolation anchor', async () => {
+  let clock = 0;
+  const frames = [];
+  const { api, client } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(_cover, _title, _artists, { positionMs }) {
+      frames.push(positionMs);
+      return String(positionMs);
+    },
+    async scrollingTextWidths() { return []; }
+  } });
+  const action = key();
+  Object.assign(client.data, { state: 'playing', title: 'Track', position: 20_000, duration: 120_000 });
+  api.visible.set(action.id, { action, settings: { showText: false, showRemaining: false, showElapsed: true } });
+  await api.refresh();
+  clock = 700; await api.refresh();
+  clock = 1000; await api.animate();
+  assert.deepEqual(frames, [20_000], 'The new sample starts the displayed second over');
+  clock = 1700; await api.animate();
+  assert.deepEqual(frames, [20_000, 21_000]);
+  api.stop();
+});
+
+test('the inspector preview follows changed overlays even when Now Playing skips its render', async () => {
+  const renderedPositions = [];
+  const { api, client, messages, select } = await runtime({ now: () => 0, artworkRenderer: {
+    async render(_cover, _title, _artists, { positionMs }) {
+      renderedPositions.push(positionMs);
+      return positionMs === undefined ? 'cover' : String(positionMs);
+    },
+    async scrollingTextWidths() { return []; }
+  } });
+  const action = key();
+  Object.assign(client.data, { title: 'Track', position: 20_000, duration: 120_000 });
+  const settings = { showText: false, showRemaining: false };
+  api.visible.set(action.id, { action, settings });
+  await api.refresh();
+  select(action);
+  await api.inspectorRequest({ action, payload: { type: 'preview', settings: { ...settings, showElapsed: true } } });
+  renderedPositions.length = 0;
+  client.data.position = 21_000;
+  await api.refresh();
+  assert.deepEqual(renderedPositions, [21_000], 'Only the inspector needs the renderer');
+  assert.deepEqual(action.images, ['cover']);
+  assert.equal(messages.at(-1).image, '21000');
+  api.stop();
 });
 
 test('artwork retries failures and expired entries without rerendering an unchanged image twice', async () => {
@@ -76,10 +146,10 @@ test('artwork retries failures and expired entries without rerendering an unchan
   const action = key(); api.visible.set(action.id, { action, settings: {} }); client.data.artUrl = 'https://i.scdn.co/cover';
   await api.refresh(); await flush(); assert.equal(requests, 1); assert.equal(action.images.at(-1), 'fallback');
   image = 'cover'; await api.refresh(); await flush(); assert.equal(requests, 2); assert.equal(action.images.at(-1), 'cover');
-  renders = 0; await api.refresh(); await flush(); assert.equal(requests, 3); assert.equal(renders, 1);
+  renders = 0; await api.refresh(); await flush(); assert.equal(requests, 3); assert.equal(renders, 0);
   fresh = true; await api.refresh(); await flush(); assert.equal(requests, 3);
   fresh = false; image = 'replacement'; renders = 0; await api.refresh(); await flush();
-  assert.equal(renders, 2); assert.equal(action.images.at(-1), 'replacement'); api.stop();
+  assert.equal(renders, 1); assert.equal(action.images.at(-1), 'replacement'); api.stop();
 });
 
 test('Now Playing updates playback state without resending the same image to an existing key', async () => {
@@ -308,6 +378,99 @@ test('status polling waits until a slow snapshot completes before scheduling ano
   assert.equal(fireRefresh(timeouts), 1500); await flush();
   assert.equal(client.reads, 2);
   assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
+  api.stop();
+});
+
+test('one pending status read paints all actions in an appearance burst', async () => {
+  for (const count of [1, 4, 15]) {
+    const { api, client, callbacks, timeouts } = await runtime();
+    const pending = deferred();
+    client.snapshot = async () => { client.reads++; return pending.promise; };
+    const actions = Array.from({ length: count }, (_, index) => key('playpause', String(index)));
+
+    for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+    assert.equal(client.reads, 1, 'The first appearance starts reading immediately');
+    pending.resolve({ ...client.data, state: 'playing' });
+    await flush();
+
+    assert.equal(client.reads, 1, String(count) + ' actions should share one read');
+    for (const action of actions) {
+      assert.deepEqual(action.states, [1]);
+      assert.deepEqual(action.titles, ['']);
+    }
+    assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
+    api.stop();
+  }
+});
+
+test('an appearance during rendering gets a follow-up without finishing the removed context', async () => {
+  const { api, client, callbacks, timeouts } = await runtime();
+  const pending = deferred(), writing = deferred();
+  const removed = key('playpause');
+  removed.setState = async value => { removed.states.push(value); writing.resolve(); await pending.promise; };
+  client.data.state = 'playing';
+  callbacks.onWillAppear({ action: removed, payload: {} });
+  await writing.promise;
+
+  callbacks.onWillDisappear({ action: removed });
+  const replacement = key('playpause'), added = key('playpause', 'another');
+  for (const action of [replacement, added]) callbacks.onWillAppear({ action, payload: {} });
+  client.data.state = 'paused';
+  pending.resolve();
+  await flush();
+
+  assert.equal(client.reads, 2);
+  assert.deepEqual(removed.states, [1]);
+  assert.deepEqual(removed.titles, []);
+  for (const action of [replacement, added]) {
+    assert.deepEqual(action.states, [0]);
+    assert.deepEqual(action.titles, ['']);
+  }
+  assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
+  api.stop();
+});
+
+test('appearances sharing a pending read still use the new configuration after reset', async () => {
+  const { api, client, callbacks } = await runtime();
+  const pending = deferred(), oldPath = client.customPath, paths = [];
+  client.snapshot = async () => {
+    paths.push(client.customPath);
+    return paths.length === 1 ? pending.promise : { ...client.data, state: 'paused' };
+  };
+  const actions = [key('playpause'), key('playpause', 'another')];
+  for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+  callbacks.global({ settings: { exePath: 'D:/Spotifast/spotifast.exe' } });
+  pending.resolve({ ...client.data, state: 'playing' });
+  await flush();
+
+  assert.deepEqual(paths, [oldPath, 'D:/Spotifast/spotifast.exe']);
+  for (const action of actions) assert.deepEqual(action.states, [0]);
+  api.stop();
+});
+
+test('appearances sharing an offline read recover on the next scheduled retry', async () => {
+  const { api, client, callbacks, timeouts } = await runtime();
+  const pending = deferred();
+  client.snapshot = async () => {
+    client.reads++;
+    return client.reads === 1 ? pending.promise : { ...client.data, state: 'playing' };
+  };
+  const actions = [key('playpause'), key('playpause', 'another')];
+  for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+  pending.reject(new Error('offline'));
+  await flush();
+
+  assert.equal(client.reads, 1);
+  for (const action of actions) assert.deepEqual(action.titles, ['Ouvrir\nSpotifast']);
+  assert.equal(fireRefresh(timeouts), 3000);
+  await flush();
+  assert.equal(client.reads, 2);
+  for (const action of actions) {
+    assert.deepEqual(action.states, [0, 1]);
+    assert.deepEqual(action.titles, ['Ouvrir\nSpotifast', '']);
+  }
+  for (const action of actions) callbacks.onWillDisappear({ action });
+  assert.equal(timeouts.size, 0);
   api.stop();
 });
 

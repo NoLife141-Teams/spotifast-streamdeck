@@ -14,7 +14,7 @@ export function createRuntime(streamDeck, {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
   const feedbackWrites = new Map();
-  let state, online = false, refreshing, refreshAgain = false, configured = false, configuration = 0;
+  let state, online = false, refreshing, refreshAgain = false, readingStatus = false, configured = false, configuration = 0;
   let lastError = '', uiSession = 0, refreshTimer;
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
   let diagnosticOnline = false, diagnosticHasPlayback = false;
@@ -36,6 +36,7 @@ export function createRuntime(streamDeck, {
     entry.renderedFeedback = undefined;
   }
   const trackKey = snapshot => JSON.stringify([snapshot?.title, snapshot?.artists, snapshot?.album, snapshot?.artUrl]);
+  const badgeOpacity = (badge, clock) => badge ? Math.min(1, Math.max(0, (badge.until - clock) / 200)) : undefined;
   function clearPlaybackFeedback(entry) {
     timers.clearTimeout(entry.playbackFeedbackTimer);
     entry.playbackFeedbackTimer = undefined;
@@ -151,7 +152,7 @@ export function createRuntime(streamDeck, {
     if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
     if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
-    let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame;
+    let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame, artworkFrame;
     if (!connected) {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
@@ -187,9 +188,15 @@ export function createRuntime(streamDeck, {
           captionLayout: settings.captionLayout === 'twoLines' ? 'twoLines' : 'compact',
           elapsedMs: Math.max(0, clock - entry.captionStartedAt), ...overlays,
           playbackFeedback: playbackFeedback?.state,
-          feedbackOpacity: playbackFeedback ? Math.min(1, Math.max(0, (playbackFeedback.until - clock) / 200)) : undefined
+          feedbackOpacity: badgeOpacity(playbackFeedback, clock)
         };
-        picture = await artworkRenderer.render(entry.artImage, captionTitle, captionArtists, options);
+        const cover = entry.artImage;
+        artworkFrame = {
+          snapshot, cover, showText: settings.showText, scrollText: settings.scrollText, captionLayout: settings.captionLayout,
+          showRemaining: settings.showRemaining !== false, showElapsed: settings.showElapsed === true, showProgress: settings.showProgress === true,
+          playbackFeedback, opacity: Math.round((options.feedbackOpacity ?? 1) * 100)
+        };
+        picture = await artworkRenderer.render(cover, captionTitle, captionArtists, options);
         const scrollWidths = entry.scrollWidths ?? await artworkRenderer.scrollingTextWidths(captionTitle, captionArtists, options);
         if (!current()) return;
         entry.scrollWidths = scrollWidths;
@@ -218,6 +225,7 @@ export function createRuntime(streamDeck, {
       (picture === undefined || entry.renderedPicture === picture)) {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;
+      entry.artworkFrame = artworkFrame;
       entry.completedRenderRevision = revision;
       return;
     }
@@ -235,17 +243,40 @@ export function createRuntime(streamDeck, {
     if (current()) {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;
+      entry.artworkFrame = artworkFrame;
       entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState;
       entry.completedRenderRevision = revision;
     }
+  }
+  function needsArtworkStatusRender(entry) {
+    const frame = entry.artworkFrame;
+    if (!frame || entry.renderedPicture !== entry.signature.picture) return true;
+    const { snapshot, cover, playbackFeedback } = frame;
+    const { settings, scrollWidths } = entry;
+    if (cover !== entry.artImage || playbackFeedback !== entry.playbackFeedback ||
+      snapshot.title !== state.title || snapshot.artists !== state.artists || snapshot.album !== state.album ||
+      snapshot.artUrl !== state.artUrl || snapshot.duration !== state.duration || snapshot.state !== state.state ||
+      frame.showText !== settings.showText || frame.scrollText !== settings.scrollText || frame.captionLayout !== settings.captionLayout ||
+      frame.showRemaining !== (settings.showRemaining !== false) || frame.showElapsed !== (settings.showElapsed === true) ||
+      frame.showProgress !== (settings.showProgress === true)) return true;
+
+    const clockCanChange = (frame.showRemaining || frame.showElapsed || frame.showProgress) &&
+      (state.state === 'playing' || state.position !== snapshot.position);
+    // Paused, stationary frames usually need neither a clock read nor formatting.
+    if (!playbackFeedback && !scrollWidths.length && !clockCanChange) return false;
+    const clock = now();
+    if (playbackFeedback && (clock >= playbackFeedback.until || Math.round(badgeOpacity(playbackFeedback, clock) * 100) !== frame.opacity)) return true;
+    if (scrollWidths.some((width, index) => scrollOffset(width, clock - entry.captionStartedAt) !== entry.scrollOffsets[index])) return true;
+    return clockCanChange && artworkClockFrame(playbackOverlays(state, settings, clock - sampledAt))
+      .some((value, index) => value !== entry.clockFrame[index]);
   }
   function needsStatusRender(entry, previous, wasOnline) {
     // A skipped render must never hide a reset, an unfinished write or a failed write.
     if (!entry.signature || entry.completedRenderRevision !== entry.renderRevision || wasOnline !== online) return true;
     if (!online) return false;
     switch (suffix(entry.action)) {
-      // Media views also depend on artwork, transient feedback and time.
-      case 'nowplaying': case 'volume': case 'multimedia': return true;
+      case 'nowplaying': return needsArtworkStatusRender(entry);
+      case 'volume': case 'multimedia': return true;
       case 'playpause': return (previous.state === 'playing') !== (state.state === 'playing');
       case 'shuffle': return Boolean(previous.shuffle) !== Boolean(state.shuffle);
       case 'repeat': return (previous.repeat === 'off') !== (state.repeat === 'off') ||
@@ -396,6 +427,7 @@ export function createRuntime(streamDeck, {
         const config = configuration;
         const retry = retryRevision;
         const previous = state, wasOnline = online;
+        readingStatus = true;
         try {
           const next = await client.snapshot();
           if (!started || !visible.size) break;
@@ -416,7 +448,7 @@ export function createRuntime(streamDeck, {
           const message = error.message ?? t('unavailable');
           if (message !== lastError) streamDeck.logger.warn(t('unavailable'));
           lastError = message;
-        }
+        } finally { readingStatus = false; }
         const entries = [...visible.values()].filter(entry => needsStatusRender(entry, previous, wasOnline));
         if (entries.length) await renderEntries(entries);
         else await renderPreview();
@@ -612,7 +644,8 @@ export function createRuntime(streamDeck, {
   });
   streamDeck.actions.onWillAppear(event => {
     visible.set(event.action.id, { action: event.action, settings: event.payload.settings ?? {} });
-    refresh().catch(report);
+    // A pending read will include this entry when it selects what to render.
+    if (!readingStatus) refresh().catch(report);
   });
   streamDeck.actions.onWillDisappear(event => {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);

@@ -271,19 +271,29 @@ var Spotifast = class {
       return rawStatus ? { raw: stdout } : stdout;
     }, options);
   }
+  async readDevicesOnce(exe, current) {
+    if (!current()) throw new LocalizedError('deviceStale');
+    let devices;
+    try {
+      const raw = await this.#readLocalSnapshot(exe, { inventory: true, valid: current });
+      if (raw !== undefined) devices = parseDevices(raw);
+    } catch {
+      // Older installations and invalid local replies still use the bounded CLI read.
+    }
+    if (!current()) throw new LocalizedError('deviceStale');
+    if (devices) return devices;
+
+    const result = await this.executeFile(exe, ['devices', '--raw'], { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false });
+    if (!current()) throw new LocalizedError('deviceStale');
+    return parseDevices(result.stdout);
+  }
   async readDeviceList(exe, current) {
-    const read = async () => {
-      if (!current()) throw new LocalizedError('deviceStale');
-      const result = await this.executeFile(exe, ['devices', '--raw'], { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false });
-      if (!current()) throw new LocalizedError('deviceStale');
-      return parseDevices(result.stdout);
-    };
     // Upstream returns its published cache and requests refresh for NEXT read.
     // It exposes no completion marker; allow a bounded refresh window then read
     // again. Never claim this is an authoritative online-device inventory.
-    await read();
+    await this.readDevicesOnce(exe, current);
     await this.sleep(500);
-    return read();
+    return this.readDevicesOnce(exe, current);
   }
   devices({ valid = () => true } = {}) {
     const configuration = this.configuration;

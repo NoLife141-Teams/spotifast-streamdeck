@@ -12,7 +12,7 @@ const token = 'a'.repeat(64);
 const snapshot = (state, title, { position = '1500', device = 'Speaker' } = {}) =>
   [state, title, 'Artist', 'Album', position, '120000', '45', 'off', 'off', '', 'no', device].join('\t');
 
-async function fixture(t, { useJunction = false, cliStatus = snapshot('paused', 'CLI fallback') } = {}) {
+async function fixture(t, { useJunction = false, cliStatus = snapshot('paused', 'CLI fallback'), cliDevices = [], sleep } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'spotifast-local-snapshot-'));
   const previous = process.env.LOCALAPPDATA;
   t.after(async () => {
@@ -34,9 +34,11 @@ async function fixture(t, { useJunction = false, cliStatus = snapshot('paused', 
   for (const file of [executable, descriptor]) await mkdir(path.dirname(file), { recursive: true });
   await writeFile(executable, '');
   const calls = [];
-  const client = new Spotifast({ executeFile: async (exe, args) => {
+  const client = new Spotifast({ sleep, executeFile: async (exe, args) => {
     calls.push({ exe, args });
-    return { stdout: args[0] === 'now-playing' ? cliStatus : '' };
+    if (args[0] === 'now-playing') return { stdout: cliStatus };
+    if (args[0] === 'devices') return { stdout: JSON.stringify(cliDevices) };
+    return { stdout: '' };
   } });
   return { client, calls, executable, descriptor };
 }
@@ -115,6 +117,86 @@ test('local polling and restart work without the CLI when the profile path is a 
   assert.equal(changed.device, 'Speaker');
   assert.deepEqual(restarted, [`${rotatedToken}\nspotifast:nowplaying\n`]);
   assert.deepEqual(calls, []);
+});
+
+const speaker = { id: 'speaker-1', name: 'Kitchen', kind: 'Speaker', active: false };
+const inventoryReply = list => 'spotifast:devices ' + JSON.stringify(list) + '\n';
+const deviceRequest = secret => secret + '\nspotifast:devices\n';
+
+test('local device discovery returns the second list after the wait, including an empty list after restart', windowsOnly, async t => {
+  let restarted, descriptor;
+  const rotatedToken = 'b'.repeat(64);
+  const sleep = async ms => {
+    assert.equal(ms, 500);
+    restarted = await listen(t, descriptor, socket => socket.end(inventoryReply([])), rotatedToken);
+  };
+  const player = await fixture(t, { sleep });
+  ({ descriptor } = player);
+  const initial = await listen(t, descriptor, socket => {
+    socket.write('spotifast:');
+    socket.end('devices ' + JSON.stringify([speaker]) + '\r\n');
+  });
+  assert.deepEqual(await player.client.devices(), []);
+  assert.deepEqual(initial, [deviceRequest(token)]);
+  assert.deepEqual(restarted, [deviceRequest(rotatedToken)]);
+  assert.deepEqual(player.calls, []);
+});
+
+test('unsupported, malformed, or stalled local inventory uses the CLI fallback', windowsOnly, async t => {
+  const { client, calls, executable, descriptor } = await fixture(t, { cliDevices: [speaker], sleep: async () => {} });
+  assert.deepEqual(await client.devices(), [speaker]);
+  const malformed = await listen(t, descriptor, socket => socket.end(inventoryReply([speaker, speaker])));
+  assert.deepEqual(await client.devices(), [speaker]);
+  const wrongReply = await listen(t, descriptor, socket => socket.end('spotifast:now []\n'));
+  assert.deepEqual(await client.devices(), [speaker]);
+  const stalled = await listen(t, descriptor, () => {});
+  assert.deepEqual(await client.devices(), [speaker]);
+  for (const requests of [malformed, wrongReply, stalled]) assert.deepEqual(requests, [deviceRequest(token), deviceRequest(token)]);
+  assert.deepEqual(calls, Array.from({ length: 8 }, () => ({ exe: executable, args: ['devices', '--raw'] })));
+});
+
+test('inventory rechecks portable installation scope on each read and honors a custom executable', windowsOnly, async t => {
+  let marker;
+  const { client, calls, executable, descriptor } = await fixture(t, { cliDevices: [speaker], sleep: async () => {
+    await writeFile(marker, 'spotifast-portable-v1');
+  } });
+  marker = path.join(path.dirname(executable), 'spotifast-portable.txt');
+  const requests = await listen(t, descriptor, socket => socket.end(inventoryReply([])));
+  assert.deepEqual(await client.devices(), [speaker]);
+  assert.deepEqual(requests, [deviceRequest(token)]);
+
+  const custom = path.join(path.dirname(executable), 'custom', 'spotifast.exe');
+  await mkdir(path.dirname(custom));
+  await writeFile(custom, '');
+  client.configure(custom);
+  assert.deepEqual(await client.devices(), [speaker]);
+  assert.deepEqual(requests, [deviceRequest(token)]);
+  assert.deepEqual(calls, [executable, custom, custom].map(exe => ({ exe, args: ['devices', '--raw'] })));
+});
+
+test('configuration invalidation during local inventory prevents a fallback or second read', windowsOnly, async t => {
+  const { client, calls, executable, descriptor } = await fixture(t, { sleep: async () => assert.fail('stale read cannot wait') });
+  let receive;
+  const connected = new Promise(resolve => { receive = resolve; });
+  const requests = await listen(t, descriptor, receive);
+  const rejected = assert.rejects(client.devices(), error => error.messageKey === 'deviceStale');
+  const socket = await connected;
+  client.configure(path.join(path.dirname(executable), 'other', 'spotifast.exe'));
+  socket.end('spotifast:devices invalid\n');
+  await rejected;
+  assert.deepEqual(requests, [deviceRequest(token)]);
+  assert.deepEqual(calls, []);
+});
+
+test('transfer validates the second local inventory before dispatching the existing CLI command', windowsOnly, async t => {
+  const { client, calls, executable, descriptor } = await fixture(t, { sleep: async () => {} });
+  const replies = [[speaker], [], [], [speaker]];
+  const requests = await listen(t, descriptor, socket => socket.end(inventoryReply(replies.shift())));
+  await assert.rejects(client.transfer(speaker.id), error => error.messageKey === 'deviceUnavailable');
+  assert.deepEqual(calls, []);
+  await client.transfer(speaker.id);
+  assert.deepEqual(requests, Array.from({ length: 4 }, () => deviceRequest(token)));
+  assert.deepEqual(calls, [{ exe: executable, args: ['transfer', '--', speaker.id] }]);
 });
 
 test('a missing, malformed, or stalled channel uses the CLI fallback', windowsOnly, async t => {

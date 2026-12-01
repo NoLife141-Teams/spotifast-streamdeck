@@ -308,7 +308,21 @@ var Spotifast = class {
       const exe = await this.executable();
       if (!current()) throw new LocalizedError('seekStale');
       const options = { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false };
-      const fresh = parseNowPlaying((await this.executeFile(exe, ['now-playing', '--raw'], options)).stdout);
+      let fresh;
+      try {
+        // The status read and the seek must refer to the same installation.
+        const raw = await this.#readLocalSnapshot(exe, { recheckInstallation: true });
+        if (raw !== undefined) {
+          const candidate = parseNowPlaying(raw);
+          if (candidate.state === 'stopped' || seekTrack(candidate)) fresh = candidate;
+        }
+      } catch {
+        // Older or unavailable local channels still use the bounded CLI read.
+      }
+      if (!fresh) {
+        if (!current()) throw new LocalizedError('seekStale');
+        fresh = parseNowPlaying((await this.executeFile(exe, ['now-playing', '--raw'], options)).stdout);
+      }
       if (!current() || seekTrack(fresh) !== expected) throw new LocalizedError('seekStale');
       // The upstream CLI uses whole seconds, not milliseconds. Clamp before
       // flooring so neither malformed state nor a long seek can overshoot.

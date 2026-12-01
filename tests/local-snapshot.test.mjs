@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Spotifast } from '../src/core.mjs';
+import { createLocalSnapshotReader } from '../src/local-snapshot.mjs';
 
 const token = 'a'.repeat(64);
 const snapshot = (state, title) => [state, title, 'Artist', 'Album', '1500', '120000', '45', 'off', 'off', '', 'no', 'Speaker'].join('\t');
@@ -60,6 +61,38 @@ async function listen(t, descriptor, answer, secret = token) {
 
 const windowsOnly = { skip: process.platform !== 'win32' };
 
+test('healthy polls reuse installation checks while descriptor reads remain current', windowsOnly, async t => {
+  const { executable, descriptor } = await fixture(t);
+  const reply = snapshot('playing', 'Local track');
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${reply}\n`));
+  const counts = { realpath: 0, access: 0, readFile: 0 };
+  let now = 0;
+  const readSnapshot = createLocalSnapshotReader({ now: () => now, files: {
+    realpath: (...args) => { counts.realpath++; return realpath(...args); },
+    access: (...args) => { counts.access++; return access(...args); },
+    readFile: (...args) => { counts.readFile++; return readFile(...args); }
+  } });
+  for (const elapsed of [0, 1500, 3000, 4500]) {
+    now = elapsed;
+    assert.equal(await readSnapshot(executable), reply + '\n');
+  }
+  assert.deepEqual(counts, { realpath: 2, access: 1, readFile: 4 });
+
+  const marker = path.join(path.dirname(executable), 'spotifast-portable.txt');
+  await writeFile(marker, 'spotifast-portable-v1');
+  now = 5000;
+  assert.equal(await readSnapshot(executable), undefined);
+  now = 6500;
+  assert.equal(await readSnapshot(executable), undefined);
+  assert.deepEqual(counts, { realpath: 4, access: 2, readFile: 4 });
+
+  await unlink(marker);
+  now = 10000;
+  assert.equal(await readSnapshot(executable), reply + '\n');
+  assert.deepEqual(counts, { realpath: 6, access: 3, readFile: 5 });
+  assert.equal(requests.length, 5);
+});
+
 test('local polling and restart work without the CLI when the profile path is a Windows junction', windowsOnly, async t => {
   const { client, calls, descriptor } = await fixture(t, { useJunction: true });
   let raw = snapshot('playing', 'First track');
@@ -93,18 +126,23 @@ test('a missing, malformed, or stalled channel uses the CLI fallback', windowsOn
   await listen(t, descriptor, () => {});
   assert.equal((await client.snapshot()).title, 'CLI fallback');
   assert.deepEqual(calls, Array.from({ length: 4 }, () => ({ exe: executable, args: ['now-playing', '--raw'] })));
+  await listen(t, descriptor, socket => socket.end(`spotifast:now ${snapshot('paused', 'Recovered')}\n`));
+  assert.equal((await client.snapshot()).title, 'Recovered');
+  assert.equal(calls.length, 4);
 });
 
 test('custom and portable executables keep using their own CLI', windowsOnly, async t => {
   const { client, calls, executable, descriptor } = await fixture(t);
   const requests = await listen(t, descriptor, socket => socket.end('spotifast:now stopped\n'));
+  assert.equal((await client.snapshot()).state, 'stopped');
   await writeFile(path.join(path.dirname(executable), 'spotifast-portable.txt'), 'spotifast-portable-v1');
+  client.configure(executable);
   assert.equal((await client.snapshot()).title, 'CLI fallback');
 
   const custom = path.join(path.dirname(executable), 'custom.exe');
   await writeFile(custom, '');
   client.configure(custom);
   assert.equal((await client.snapshot()).title, 'CLI fallback');
-  assert.deepEqual(requests, []);
+  assert.equal(requests.length, 1);
   assert.deepEqual(calls.map(call => call.exe), [executable, custom]);
 });

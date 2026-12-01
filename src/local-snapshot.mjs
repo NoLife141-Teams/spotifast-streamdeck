@@ -5,33 +5,53 @@ import path from 'node:path';
 const replyPrefix = 'spotifast:now ';
 const replyLimit = 16 * 1024;
 const replyTimeout = 250;
+const eligibilityLifetimeMs = 5_000;
 
-export async function readLocalSnapshot(executable) {
-  const { LOCALAPPDATA, ProgramFiles } = process.env;
-  if (process.platform !== 'win32' || !LOCALAPPDATA || !path.isAbsolute(executable)) return;
+export function createLocalSnapshotReader({ now = () => performance.now(), files = { access, readFile, realpath } } = {}) {
+  let eligibility;
+  return async function readLocalSnapshot(executable) {
+    const { LOCALAPPDATA, ProgramFiles } = process.env;
+    if (process.platform !== 'win32' || !LOCALAPPDATA || !path.isAbsolute(executable)) {
+      eligibility = undefined;
+      return;
+    }
 
+    const selected = path.resolve(executable).toLowerCase();
+    const checkedAt = now();
+    // Keep installation changes observable without resolving paths on every poll.
+    if (eligibility?.selected !== selected || eligibility.localAppData !== LOCALAPPDATA ||
+        eligibility.programFiles !== ProgramFiles || checkedAt >= eligibility.expiresAt) {
+      eligibility = undefined;
+      const eligible = await isInstalled(executable, selected, LOCALAPPDATA, ProgramFiles, files);
+      eligibility = { selected, localAppData: LOCALAPPDATA, programFiles: ProgramFiles, eligible, expiresAt: checkedAt + eligibilityLifetimeMs };
+    }
+    if (eligibility.eligible) return readInstanceSnapshot(LOCALAPPDATA, files.readFile);
+  };
+}
+
+async function isInstalled(executable, selected, localAppData, programFiles, files) {
   // Portable copies have separate instance slots. Use the installed slot only
   // when the executable resolved to a standard Windows installation path.
-  const installed = [path.join(LOCALAPPDATA, 'Programs', 'Spotifast', 'spotifast.exe')];
-  if (ProgramFiles) installed.push(path.join(ProgramFiles, 'Spotifast', 'spotifast.exe'));
-  const selected = path.resolve(executable).toLowerCase();
-  if (!installed.some(candidate => path.resolve(candidate).toLowerCase() === selected)) return;
+  const installed = [path.join(localAppData, 'Programs', 'Spotifast', 'spotifast.exe')];
+  if (programFiles) installed.push(path.join(programFiles, 'Spotifast', 'spotifast.exe'));
+  if (!installed.some(candidate => path.resolve(candidate).toLowerCase() === selected)) return false;
   const [directory, resolvedExecutable] = await Promise.all([
-    realpath(path.dirname(executable)), realpath(executable)
+    files.realpath(path.dirname(executable)), files.realpath(executable)
   ]);
   // An alias in the parent path (such as a junction or a Windows short path)
   // is fine. The executable itself must still resolve inside that directory.
-  if (resolvedExecutable.toLowerCase() !== path.join(directory, 'spotifast.exe').toLowerCase()) return;
+  if (resolvedExecutable.toLowerCase() !== path.join(directory, 'spotifast.exe').toLowerCase()) return false;
   const portableMarker = path.join(directory, 'spotifast-portable.txt');
-  const portable = await access(portableMarker).then(() => true, error => {
+  return files.access(portableMarker).then(() => false, error => {
     if (error.code !== 'ENOENT') throw error;
-    return false;
+    return true;
   });
-  if (portable) return;
+}
 
+async function readInstanceSnapshot(localAppData, readDescriptor) {
   // Read the descriptor each time so a restarted player can publish a new
   // port and token. The token is sent only over the local control connection.
-  const key = await readFile(path.join(LOCALAPPDATA, 'paolino', 'spotifast', 'data', 'instance', 'instance.key'), 'utf8');
+  const key = await readDescriptor(path.join(localAppData, 'paolino', 'spotifast', 'data', 'instance', 'instance.key'), 'utf8');
   const descriptor = /^(\d{1,5})\r?\n([0-9a-f]{64})\r?\n$/i.exec(key);
   if (!descriptor) return;
   const port = Number(descriptor[1]);

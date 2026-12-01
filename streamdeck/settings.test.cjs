@@ -327,3 +327,19 @@ test('device request state is cleared by executable changes or disconnect and st
   assert.equal(element('deviceId').disabled, true); assert.equal(element('deviceId').children.length, 1);
   socket.onclose(); assert.equal(element('refreshDevices').disabled, true); assert.match(element('activeDevice').textContent, /No active device/);
 });
+
+test('a cancelled device request releases the inspector refresh button after a language change', () => {
+  const { element, receive, sent } = inspector({ action: 'device', globals: { language: 'en' } });
+  element('refreshDevices').onclick();
+  const requestId = sent('sendToPlugin').at(-1).payload.requestId;
+  element('language').value = 'fr';
+  element('language').onchange();
+  receive('didReceiveGlobalSettings', { settings: { language: 'fr' } });
+  assert.equal(element('refreshDevices').disabled, true);
+  receive('sendToPropertyInspector', { type: 'devices', requestId, devices: [], messageKey: 'deviceStale', failed: true });
+  assert.equal(element('refreshDevices').disabled, false);
+  assert.equal(element('deviceId').disabled, true);
+  element('refreshDevices').onclick();
+  assert.equal(sent('sendToPlugin').at(-1).payload.type, 'devices');
+  assert.notEqual(sent('sendToPlugin').at(-1).payload.requestId, requestId);
+});

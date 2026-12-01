@@ -38,6 +38,41 @@ test('explicit refresh reads cached inventory, waits a bounded window, and retur
   assert.deepEqual(calls, [['devices', '--raw'], ['devices', '--raw']]); assert.deepEqual(waits, [500]);
 });
 
+test('playback commands can finish between the two inspector inventory reads', async () => {
+  const { client, calls, waits, state } = player();
+  const refreshWindow = state.waitGate = deferred();
+  state.lists = [[device('old')], [device('new')]];
+  const discovery = client.devices();
+  try {
+    await flush();
+    assert.deepEqual(waits, [500]);
+    const pause = client.run(['pause'], { ordered: true });
+    await flush();
+    assert.deepEqual(calls, [['devices', '--raw'], ['pause']]);
+    await pause;
+  } finally { refreshWindow.resolve(); }
+  assert.deepEqual(await discovery, [device('new')]);
+  assert.deepEqual(calls, [['devices', '--raw'], ['pause'], ['devices', '--raw']]);
+});
+
+test('an inspector refresh superseded after queuing its second read never runs that read', async () => {
+  const { client, calls, state } = player();
+  const refreshWindow = state.waitGate = deferred();
+  const commandGate = deferred();
+  let valid = true;
+  const discovery = client.devices({ valid: () => valid });
+  const rejected = assert.rejects(discovery, error => error.messageKey === 'deviceStale');
+  await flush();
+  const command = client.queue.run(() => commandGate.promise);
+  refreshWindow.resolve();
+  await flush();
+  valid = false;
+  commandGate.resolve();
+  await command;
+  await rejected;
+  assert.deepEqual(calls, [['devices', '--raw']]);
+});
+
 test('transfer rechecks the exact configured ID and never chooses the first same-name device', async () => {
   const { client, calls, state } = player(); state.lists = [[device('a'), device('b')]];
   await client.transfer('b'); assert.deepEqual(calls, [['devices', '--raw'], ['devices', '--raw'], ['transfer', '--', 'b']]);

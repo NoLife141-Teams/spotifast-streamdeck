@@ -714,6 +714,36 @@ async function runAnimationTimers(animationTimers, stop, setClock) {
   return wakeups;
 }
 
+test('a failed first caption write is retried without waiting for another poll', async () => {
+  let clock = 0;
+  const { api, client, errors, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) { return String(scrollOffset(72, options.elapsedMs)); },
+    async scrollingTextWidths() { return [72]; }
+  } });
+  const action = key();
+  const setImage = action.setImage.bind(action);
+  let fail = true;
+  action.setImage = async image => {
+    if (fail) {
+      fail = false;
+      throw new Error('Image write failed');
+    }
+    await setImage(image);
+  };
+  api.visible.set(action.id, { action, settings: { showRemaining: false } });
+  client.data.title = 'A scrolling caption';
+  await api.refresh();
+  const reads = client.reads;
+  assert.deepEqual(action.images, []);
+  assert.equal(errors.at(-1)?.message, 'Image write failed');
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(100), [100]);
+  assert.deepEqual(action.images, ['0']);
+  assert.deepEqual(await advance(1800), []);
+  assert.equal(client.reads, reads);
+  api.stop();
+});
+
 test('paused captions skip both holds and resume on the next movement tick independently', async () => {
   let clock = 0;
   const frames = [];

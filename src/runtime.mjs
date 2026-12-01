@@ -5,6 +5,8 @@ import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, comm
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
 
+const EMPTY_CLOCK_FRAME = artworkClockFrame({});
+
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
   timers = { setTimeout, clearTimeout }, now = () => performance.now()
@@ -216,13 +218,15 @@ export function createRuntime(streamDeck, {
     if (entries.length && includePreview) await renderPreview();
   }
   function artworkAnimationDeadline(entry, clock) {
-    if (!entry.scrollWidths || !entry.clockFrame) return Infinity;
+    if (!entry.scrollWidths) return Infinity;
     const { playbackFeedback, scrollWidths, settings, captionStartedAt } = entry;
     const period = playbackFeedback || scrollWidths.length ? 100 : 1000;
     const first = (entry.lastAnimationAt ?? clock) + period;
     const nextTick = time => first + Math.max(0, Math.ceil((time - first) / period)) * period;
+    // Widths can be available before the SDK accepts the first frame.
+    const deliveredClockFrame = entry.clockFrame ?? EMPTY_CLOCK_FRAME;
     const clockChanged = at => artworkClockFrame(playbackOverlays(state, settings, at - sampledAt))
-      .some((value, index) => value !== entry.clockFrame[index]);
+      .some((value, index) => value !== deliveredClockFrame[index]);
     const captionChanged = at => scrollWidths.some((width, index) =>
       scrollOffset(width, at - captionStartedAt) !== entry.scrollOffsets?.[index]);
     if (first <= clock && (captionChanged(clock) || (state.state === 'playing' && clockChanged(clock)))) return clock;

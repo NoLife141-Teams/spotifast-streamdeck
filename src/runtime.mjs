@@ -1,6 +1,6 @@
 import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
-import { ArtworkRenderer } from './artwork.mjs';
+import { ArtworkRenderer, scrollOffset } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
@@ -121,11 +121,11 @@ export function createRuntime(streamDeck, {
     if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
     if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
-    let title = '', picture, feedback, buttonState;
+    let title = '', picture, feedback, buttonState, scrollOffsets;
     if (!connected) {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
-      entry.scrolling = false;
+      entry.scrollWidths = undefined;
       title = t('openButton');
       if (id === 'nowplaying') picture = 'imgs/music.png';
       feedback = id === 'multimedia' ? multimediaFeedback(entry, undefined, false) : { title: 'Spotifast', value: t('offline'), indicator: 0, icon: 'imgs/music.png' };
@@ -139,7 +139,14 @@ export function createRuntime(streamDeck, {
         picture = entry.artImage ?? 'imgs/music.png';
         const clock = now();
         const captionKey = JSON.stringify([snapshot.title, snapshot.artists, snapshot.album, snapshot.duration, snapshot.artUrl, settings.showText, settings.scrollText, settings.captionLayout]);
-        if (entry.captionKey !== captionKey) { entry.captionKey = captionKey; entry.captionStartedAt = clock; entry.lastAnimationAt = undefined; }
+        if (entry.captionKey !== captionKey) {
+          entry.captionKey = captionKey;
+          entry.captionStartedAt = clock;
+          entry.scrollWidths = undefined;
+          entry.scrollOffsets = undefined;
+          entry.lastAnimationAt = undefined;
+          entry.lastClockAnimationAt = undefined;
+        }
         const overlays = playbackOverlays(snapshot, settings, clock - sampledAt);
         if (entry.playbackFeedback && (clock >= entry.playbackFeedback.until || entry.playbackFeedback.state !== snapshot.state || entry.playbackFeedback.track !== trackKey(snapshot))) clearPlaybackFeedback(entry);
         const playbackFeedback = entry.playbackFeedback;
@@ -152,11 +159,13 @@ export function createRuntime(streamDeck, {
           feedbackOpacity: playbackFeedback ? Math.min(1, Math.max(0, (playbackFeedback.until - clock) / 200)) : undefined
         };
         picture = await artworkRenderer.render(entry.artImage, captionTitle, captionArtists, options);
-        const scrolling = await artworkRenderer.hasScrollingText(captionTitle, captionArtists, options);
+        const scrollWidths = entry.scrollWidths ?? await artworkRenderer.scrollingTextWidths(captionTitle, captionArtists, options);
         if (!current()) return;
-        entry.scrolling = scrolling;
+        entry.scrollWidths = scrollWidths;
+        scrollOffsets = scrollWidths.map(width => scrollOffset(width, options.elapsedMs));
         Object.assign(entry, overlays);
         entry.lastAnimationAt ??= clock;
+        entry.lastClockAnimationAt ??= clock;
       }
       if (id === 'playlist') title = spotifyLinks.shortcutName(settings.displayName);
       if (['volumeup', 'volumedown', 'mute'].includes(id)) title = snapshot.volume === null ? '' : snapshot.volume + '%';
@@ -170,8 +179,12 @@ export function createRuntime(streamDeck, {
     // Keep image strings out of JSON serialization on every animation frame.
     const signature = { title, picture, feedback: feedback && Object.values(feedback), buttonState };
     const previous = entry.signature;
-    if (!current() || (previous && previous.title === title && previous.picture === picture && previous.buttonState === buttonState &&
-      (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index]))))) return;
+    if (!current()) return;
+    if (previous && previous.title === title && previous.picture === picture && previous.buttonState === buttonState &&
+      (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index])))) {
+      entry.scrollOffsets = scrollOffsets;
+      return;
+    }
     if (action.isKey()) {
       if (buttonState !== undefined && (entry.signature === undefined || entry.renderedState !== buttonState)) await action.setState(buttonState);
       if (!current()) return;
@@ -179,7 +192,10 @@ export function createRuntime(streamDeck, {
       if (!current()) return;
       if (entry.signature === undefined || entry.renderedTitle !== title) await action.setTitle(title);
     } else if (feedback) await action.setFeedback(feedback);
-    if (current()) { entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState; }
+    if (current()) {
+      entry.scrollOffsets = scrollOffsets;
+      entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState;
+    }
   }
   async function renderEntries(entries, image, url) {
     const results = await Promise.allSettled(entries.map(entry => render(entry, image, url)));
@@ -195,27 +211,43 @@ export function createRuntime(streamDeck, {
     }
     if (actionId !== 'nowplaying') return undefined;
     // Render an expired badge once as well, in case its expiry callback was delayed.
-    if (entry.playbackFeedback) return 100;
-    if (entry.scrolling && entry.settings.showText !== false && entry.settings.scrollText !== false) return 100;
+    if (entry.playbackFeedback || entry.scrollWidths?.length) return 100;
+    return clockAnimationActive(entry, clock) ? 1000 : undefined;
+  }
+  function clockAnimationActive(entry, clock) {
     const elapsed = Math.max(0, clock - sampledAt);
     const display = playbackDisplay(state, elapsed), overlays = playbackOverlays(state, entry.settings, elapsed);
     const hasClock = Object.values(overlays).some(value => value !== undefined);
     const finalFrame = Object.entries(overlays).some(([key, value]) => value !== undefined && entry[key] !== value);
     // Every optional clock shares the existing one-second animation lane,
     // including its last clamped frame before a stale sample goes idle.
-    if (state.state === 'playing' && hasClock && ((elapsed < 5000 && display.remainingMs !== 0) || finalFrame)) return 1000;
-    return undefined;
+    return state.state === 'playing' && hasClock && ((elapsed < 5000 && display.remainingMs !== 0) || finalFrame);
   }
   function animate() {
     if (animating) return animating;
     if (!started || !online) return Promise.resolve();
     const clock = now();
-    const entries = [...visible.values()].filter(entry => {
+    const entries = [];
+    let animatePreview = false;
+    for (const entry of visible.values()) {
       const period = entryAnimationPeriod(entry, clock);
-      return period !== undefined && (entry.lastAnimationAt === undefined || clock - entry.lastAnimationAt >= period);
-    });
-    for (const entry of entries) entry.lastAnimationAt = clock;
-    animating = renderEntries(entries).finally(() => { animating = undefined; updateAnimationTimer(); });
+      if (period === undefined || clock - (entry.lastAnimationAt ?? -Infinity) < period) continue;
+      entry.lastAnimationAt = clock;
+      if (period === 100 && !entry.playbackFeedback) {
+        const elapsed = clock - entry.captionStartedAt;
+        const moved = entry.scrollWidths.some((width, index) => scrollOffset(width, elapsed) !== entry.scrollOffsets?.[index]);
+        const clockDue = clock - entry.lastClockAnimationAt >= 1000;
+        if (!moved && !(clockDue && clockAnimationActive(entry, clock))) {
+          // A property-inspector preview can have different caption settings.
+          animatePreview = true;
+          continue;
+        }
+      }
+      if (clock - entry.lastClockAnimationAt >= 1000) entry.lastClockAnimationAt = clock;
+      entries.push(entry);
+    }
+    const frame = !entries.length && animatePreview ? renderPreview() : renderEntries(entries);
+    animating = frame.finally(() => { animating = undefined; updateAnimationTimer(); });
     return animating;
   }
   function updateAnimationTimer() {

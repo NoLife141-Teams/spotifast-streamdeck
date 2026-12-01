@@ -189,10 +189,14 @@ export class ArtworkRenderer {
     }
     return { fonts, layoutKey, layout };
   }
-  async hasScrollingText(title, artists, options = {}) {
-    if (options.showText === false || options.scrollText !== true) return false;
+  async scrollingTextWidths(title, artists, options = {}) {
+    if (options.showText === false || options.scrollText !== true) return [];
     const { layout } = await this.layoutFor(title, artists, options);
-    return layout.compact ? layout.combined.width > TEXT_WIDTH : layout.track.width > TEXT_WIDTH || layout.artist.width > TEXT_WIDTH;
+    const widths = layout.compact ? [layout.combined.width] : [layout.track.width, layout.artist.width];
+    return widths.filter(width => width > TEXT_WIDTH);
+  }
+  async hasScrollingText(title, artists, options = {}) {
+    return (await this.scrollingTextWidths(title, artists, options)).length > 0;
   }
   async render(cover, title, artists, options = {}) {
     if (!cover) {

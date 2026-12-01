@@ -871,6 +871,57 @@ test('a preview with different caption settings schedules its own motion and sto
   api.stop();
 });
 
+test('a held scrolling key keeps the clock of a stationary preview on the fast lane', async () => {
+  let clock = 0;
+  const { api, client, messages, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) {
+      return options.showText ? String(scrollOffset(72, options.elapsedMs)) : String(Math.floor(options.positionMs / 1000));
+    },
+    async scrollingTextWidths(title, artists, options) { return options.showText ? [72] : []; }
+  } });
+  const action = key();
+  api.visible.set(action.id, { action, settings: { showRemaining: false } });
+  client.data = { ...client.data, title: 'A scrolling key', state: 'playing', position: 10950, duration: 120000 };
+  await api.refresh();
+  select(action);
+  await api.inspectorRequest({ action, payload: {
+    type: 'preview', settings: { showText: false, showElapsed: true, showRemaining: false }
+  } });
+
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(100), [100]);
+  assert.deepEqual(await advance(1000), []);
+  assert.deepEqual(await advance(1100), [1100]);
+  assert.deepEqual(messages.map(message => message.image), ['10', '11', '12']);
+  assert.deepEqual(action.images, ['0']);
+  api.stop();
+});
+
+test('a failed initial opaque playback badge is retried on its fast lane', async () => {
+  let clock = 0;
+  const { api, client, errors, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) { return JSON.stringify([options.playbackFeedback, options.feedbackOpacity]); },
+    async scrollingTextWidths() { return []; }
+  } });
+  const action = key();
+  api.visible.set(action.id, { action, settings: { showText: false, showRemaining: false } });
+  client.data = { ...client.data, title: 'Track', state: 'playing' };
+  await api.refresh();
+  await api.perform({ action }, ['play-pause']);
+  const setImage = action.setImage.bind(action);
+  action.setImage = async () => { throw new Error('Badge image write failed'); };
+  client.data.state = 'paused';
+  await api.refresh();
+  action.setImage = setImage;
+  assert.equal(errors.at(-1)?.message, 'Badge image write failed');
+
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(100), [100]);
+  assert.deepEqual(JSON.parse(action.images.at(-1)), ['paused', 1]);
+  assert.deepEqual(await advance(800), []);
+  api.stop();
+});
+
 test('a held caption still renders its playback clock and transient feedback', async () => {
   let clock = 0;
   const frames = [];

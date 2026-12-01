@@ -217,10 +217,10 @@ export function createRuntime(streamDeck, {
     for (const result of results) if (result.status === 'rejected') report(result.reason);
     if (entries.length && includePreview) await renderPreview();
   }
-  function artworkAnimationDeadline(entry, clock) {
+  function artworkAnimationDeadline(entry, clock, fast = false) {
     if (!entry.scrollWidths) return Infinity;
     const { playbackFeedback, scrollWidths, settings, captionStartedAt } = entry;
-    const period = playbackFeedback || scrollWidths.length ? 100 : 1000;
+    const period = fast || playbackFeedback || scrollWidths.length ? 100 : 1000;
     const first = (entry.lastAnimationAt ?? clock) + period;
     const nextTick = time => first + Math.max(0, Math.ceil((time - first) / period)) * period;
     // Widths can be available before the SDK accepts the first frame.
@@ -245,12 +245,21 @@ export function createRuntime(streamDeck, {
     if (playbackFeedback) {
       // The badge is fully opaque before the fade. Keep the expiry timer as
       // a fallback when a fade frame does not fall before expiry.
+      if (!entry.signature) deadline = Math.min(deadline, Math.max(clock, first));
       const fade = playbackFeedback.until - 200;
       if (first <= clock && clock > fade) return clock;
       const firstFade = first + Math.max(0, Math.floor((fade - first) / period) + 1) * period;
       deadline = Math.min(deadline, firstFade, playbackFeedback.until);
     }
     return deadline;
+  }
+  function previewAnimationDeadline(request, clock) {
+    // Visible scrolling keys and badges previously drove preview clocks on
+    // their fast lane. Keep that cadence without repainting stationary keys.
+    for (const entry of visible.values()) {
+      if (entry.playbackFeedback || entry.scrollWidths?.length) return artworkAnimationDeadline(request, clock, true);
+    }
+    return artworkAnimationDeadline(request, clock);
   }
   function entryAnimationDeadline(entry, clock) {
     const id = suffix(entry.action);
@@ -265,7 +274,7 @@ export function createRuntime(streamDeck, {
     const clock = now();
     const entries = [...visible.values()].filter(entry => entryAnimationDeadline(entry, clock) <= clock);
     const request = preview;
-    const animatePreview = request && currentInspector(request.token) && artworkAnimationDeadline(request, clock) <= clock;
+    const animatePreview = request && currentInspector(request.token) && previewAnimationDeadline(request, clock) <= clock;
     for (const entry of entries) entry.lastAnimationAt = clock;
     if (animatePreview) {
       request.lastAnimationAt = clock;
@@ -280,7 +289,7 @@ export function createRuntime(streamDeck, {
     let deadline = Infinity;
     if (started && online && !animating) {
       for (const entry of visible.values()) deadline = Math.min(deadline, entryAnimationDeadline(entry, clock));
-      if (preview && currentInspector(preview.token)) deadline = Math.min(deadline, artworkAnimationDeadline(preview, clock));
+      if (preview && currentInspector(preview.token)) deadline = Math.min(deadline, previewAnimationDeadline(preview, clock));
     }
     if (deadline === animationDeadline) return;
     timers.clearTimeout(animationTimer);

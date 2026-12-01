@@ -97,6 +97,9 @@ function progressWidth(progress) {
   // Quantize the visible width, so imperceptible ratio changes reuse the image.
   return Math.round(Math.max(0, Math.min(1, progress)) * SIZE * 100) / 100;
 }
+export function artworkClockFrame({ remainingMs, positionMs, progress }) {
+  return [formatRemaining(remainingMs), formatElapsed(positionMs), progressWidth(progress)];
+}
 function prepareLine(value, font, sizes, scrollText = false) {
   const line = scrollText ? sizedLine(normalized(value), font, sizes) : fitCaption(value, font, sizes);
   if (supported(font, line.text) && line.text) {
@@ -189,10 +192,14 @@ export class ArtworkRenderer {
     }
     return { fonts, layoutKey, layout };
   }
-  async hasScrollingText(title, artists, options = {}) {
-    if (options.showText === false || options.scrollText !== true) return false;
+  async scrollingTextWidths(title, artists, options = {}) {
+    if (options.showText === false || options.scrollText !== true) return [];
     const { layout } = await this.layoutFor(title, artists, options);
-    return layout.compact ? layout.combined.width > TEXT_WIDTH : layout.track.width > TEXT_WIDTH || layout.artist.width > TEXT_WIDTH;
+    const widths = layout.compact ? [layout.combined.width] : [layout.track.width, layout.artist.width];
+    return widths.filter(width => width > TEXT_WIDTH);
+  }
+  async hasScrollingText(title, artists, options = {}) {
+    return (await this.scrollingTextWidths(title, artists, options)).length > 0;
   }
   async render(cover, title, artists, options = {}) {
     if (!cover) {
@@ -206,8 +213,7 @@ export class ArtworkRenderer {
       this.covers.set(cover, preparedCover);
       while (this.covers.size > 8) this.covers.delete(this.covers.keys().next().value);
     }
-    const remaining = formatRemaining(options.remainingMs);
-    const position = formatElapsed(options.positionMs), width = progressWidth(options.progress);
+    const [remaining, position, width] = artworkClockFrame(options);
     const key = JSON.stringify([preparedCover.id, layoutKey, layout.showText ? scrollOffset((layout.combined ?? layout.track).width, options.elapsedMs) : 0, layout.showText && !layout.compact ? scrollOffset(layout.artist.width, options.elapsedMs) : 0, remaining, options.playbackFeedback, Math.round((options.feedbackOpacity ?? 1) * 100) / 100, position, width]);
     if (this.cache.has(key)) return this.cache.get(key);
     const counterFor = value => {

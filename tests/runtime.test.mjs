@@ -1825,8 +1825,8 @@ test('device list failures are localized without suggesting a fallback transfer'
   assert.deepEqual(client.calls, []); api.stop();
 });
 
-test('superseded inspector refreshes skip their second inventory read and cannot publish', async () => {
-  for (const supersede of ['reopen', 'configure', 'overlap']) {
+test('superseded inspector refreshes skip their second inventory read and cannot publish an inventory', async () => {
+  for (const supersede of ['reopen', 'configure', 'wake', 'overlap']) {
     const waits = [], reads = [];
     const player = new Spotifast({
       sleep: async ms => {
@@ -1841,7 +1841,7 @@ test('superseded inspector refreshes skip their second inventory read and cannot
       }
     });
     player.executable = async () => 'C:/Spotifast/spotifast.exe';
-    const { api, select, messages } = await runtime({ client: player });
+    const { api, callbacks, select, messages } = await runtime({ client: player });
     const action = key('device');
     select(action);
     const request = requestId => api.inspectorRequest({ action, payload: { type: 'devices', requestId } });
@@ -1853,7 +1853,8 @@ test('superseded inspector refreshes skip their second inventory read and cannot
     if (supersede === 'reopen') {
       select(undefined);
       select(action);
-    } else if (supersede === 'configure') api.configure({ exePath: 'D:/Spotifast/spotifast.exe' });
+    } else if (supersede === 'configure') callbacks.global({ settings: { language: 'en' } });
+    else if (supersede === 'wake') callbacks.wake();
     else {
       latest = request('latest');
       await flush();
@@ -1862,7 +1863,9 @@ test('superseded inspector refreshes skip their second inventory read and cannot
     waits[0].resolve();
     await old;
     assert.equal(reads.length, latest ? 2 : 1, supersede);
-    assert.deepEqual(messages, [], supersede);
+    if (supersede === 'configure' || supersede === 'wake') {
+      assert.deepEqual(messages, [{ target: action.id, type: 'devices', requestId: 'old', failed: true, messageKey: 'deviceStale', devices: [] }], supersede);
+    } else assert.deepEqual(messages, [], supersede);
     if (latest) {
       waits[1].resolve();
       await latest;
@@ -1873,7 +1876,7 @@ test('superseded inspector refreshes skip their second inventory read and cannot
   }
 });
 
-test('completed device results cannot publish after reconfiguration', async () => {
+test('completed device results become an inventory-free cancellation after reconfiguration', async () => {
   const { api, client, select, messages } = await runtime();
   const action = key('device');
   select(action);
@@ -1882,9 +1885,9 @@ test('completed device results cannot publish after reconfiguration', async () =
   const listing = api.inspectorRequest({ action, payload: { type: 'devices', requestId: 'old' } });
   await flush();
   api.configure({ exePath: 'D:/Spotifast/spotifast.exe' });
-  waiting.resolve([]);
+  waiting.resolve([{ id: 'stale', name: 'Old device', kind: 'Speaker', active: false }]);
   await listing;
-  assert.deepEqual(messages, []);
+  assert.deepEqual(messages, [{ target: action.id, type: 'devices', requestId: 'old', failed: true, messageKey: 'deviceStale', devices: [] }]);
   api.stop();
 });
 

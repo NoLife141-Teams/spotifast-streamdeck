@@ -381,6 +381,99 @@ test('status polling waits until a slow snapshot completes before scheduling ano
   api.stop();
 });
 
+test('one pending status read paints all actions in an appearance burst', async () => {
+  for (const count of [1, 4, 15]) {
+    const { api, client, callbacks, timeouts } = await runtime();
+    const pending = deferred();
+    client.snapshot = async () => { client.reads++; return pending.promise; };
+    const actions = Array.from({ length: count }, (_, index) => key('playpause', String(index)));
+
+    for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+    assert.equal(client.reads, 1, 'The first appearance starts reading immediately');
+    pending.resolve({ ...client.data, state: 'playing' });
+    await flush();
+
+    assert.equal(client.reads, 1, String(count) + ' actions should share one read');
+    for (const action of actions) {
+      assert.deepEqual(action.states, [1]);
+      assert.deepEqual(action.titles, ['']);
+    }
+    assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
+    api.stop();
+  }
+});
+
+test('an appearance during rendering gets a follow-up without finishing the removed context', async () => {
+  const { api, client, callbacks, timeouts } = await runtime();
+  const pending = deferred(), writing = deferred();
+  const removed = key('playpause');
+  removed.setState = async value => { removed.states.push(value); writing.resolve(); await pending.promise; };
+  client.data.state = 'playing';
+  callbacks.onWillAppear({ action: removed, payload: {} });
+  await writing.promise;
+
+  callbacks.onWillDisappear({ action: removed });
+  const replacement = key('playpause'), added = key('playpause', 'another');
+  for (const action of [replacement, added]) callbacks.onWillAppear({ action, payload: {} });
+  client.data.state = 'paused';
+  pending.resolve();
+  await flush();
+
+  assert.equal(client.reads, 2);
+  assert.deepEqual(removed.states, [1]);
+  assert.deepEqual(removed.titles, []);
+  for (const action of [replacement, added]) {
+    assert.deepEqual(action.states, [0]);
+    assert.deepEqual(action.titles, ['']);
+  }
+  assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
+  api.stop();
+});
+
+test('appearances sharing a pending read still use the new configuration after reset', async () => {
+  const { api, client, callbacks } = await runtime();
+  const pending = deferred(), oldPath = client.customPath, paths = [];
+  client.snapshot = async () => {
+    paths.push(client.customPath);
+    return paths.length === 1 ? pending.promise : { ...client.data, state: 'paused' };
+  };
+  const actions = [key('playpause'), key('playpause', 'another')];
+  for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+  callbacks.global({ settings: { exePath: 'D:/Spotifast/spotifast.exe' } });
+  pending.resolve({ ...client.data, state: 'playing' });
+  await flush();
+
+  assert.deepEqual(paths, [oldPath, 'D:/Spotifast/spotifast.exe']);
+  for (const action of actions) assert.deepEqual(action.states, [0]);
+  api.stop();
+});
+
+test('appearances sharing an offline read recover on the next scheduled retry', async () => {
+  const { api, client, callbacks, timeouts } = await runtime();
+  const pending = deferred();
+  client.snapshot = async () => {
+    client.reads++;
+    return client.reads === 1 ? pending.promise : { ...client.data, state: 'playing' };
+  };
+  const actions = [key('playpause'), key('playpause', 'another')];
+  for (const action of actions) callbacks.onWillAppear({ action, payload: {} });
+  pending.reject(new Error('offline'));
+  await flush();
+
+  assert.equal(client.reads, 1);
+  for (const action of actions) assert.deepEqual(action.titles, ['Ouvrir\nSpotifast']);
+  assert.equal(fireRefresh(timeouts), 3000);
+  await flush();
+  assert.equal(client.reads, 2);
+  for (const action of actions) {
+    assert.deepEqual(action.states, [0, 1]);
+    assert.deepEqual(action.titles, ['Ouvrir\nSpotifast', '']);
+  }
+  for (const action of actions) callbacks.onWillDisappear({ action });
+  assert.equal(timeouts.size, 0);
+  api.stop();
+});
+
 test('offline polling backs off to 30 seconds and a successful retry restores its usual cadence', async () => {
   const { api, client, callbacks, timeouts, warnings } = await runtime();
   client.snapshotError = new Error('offline');

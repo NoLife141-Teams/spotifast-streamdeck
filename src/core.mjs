@@ -178,12 +178,15 @@ var Spotifast = class {
   cachedPath;
   configuration = 0;
   #readLocalSnapshot = createLocalSnapshotReader();
+  #rawStatusPromises = new WeakMap();
   trackRevision = 0;
-  constructor({ queue = new CommandQueue(), executeFile = execute, spawnFile = spawn, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  constructor({ queue = new CommandQueue(), executeFile = execute, spawnFile = spawn, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    parseSnapshot = parseNowPlaying } = {}) {
     this.queue = queue;
     this.executeFile = executeFile;
     this.spawnFile = spawnFile;
     this.sleep = sleep;
+    this.parseSnapshot = parseSnapshot;
   }
   configure(customPath = "") {
     const next = String(customPath).trim();
@@ -215,6 +218,19 @@ var Spotifast = class {
     throw new LocalizedError("executableMissing");
   }
   run(args, { ordered = false } = {}) {
+    const rawStatus = args[0] === 'now-playing' && args.length === 2 && args[1] === '--raw';
+    const request = this.#run(args, { ordered, rawStatus });
+    if (!rawStatus) return request;
+
+    // Raw callers share the projection of the same queued result.
+    let raw = this.#rawStatusPromises.get(request);
+    if (!raw) {
+      raw = request.then(result => result.raw);
+      this.#rawStatusPromises.set(request, raw);
+    }
+    return raw;
+  }
+  #run(args, { ordered = false, rawStatus = false } = {}) {
     const volume = ['volume-up', 'volume-down'].includes(args[0]);
     const snapshot = args[0] === 'now-playing';
     const data = { args: [...args] };
@@ -233,7 +249,7 @@ var Spotifast = class {
         else previous.parts.push(incoming);
       };
     }
-    if (snapshot) { options.key = 'snapshot'; options.dedupe = true; }
+    if (snapshot) { options.key = rawStatus ? 'snapshot-raw' : 'snapshot'; options.dedupe = true; }
     return this.queue.run(async ({ args: queuedArgs, parts }) => {
       const exe = await this.executable();
       if (parts) {
@@ -242,20 +258,17 @@ var Spotifast = class {
         queuedArgs[1] = String(Math.min(100, fresh.reduce((sum, part) => sum + part.amount, 0)));
       }
       if (['next', 'previous', 'play-uri', 'transfer'].includes(queuedArgs[0])) this.trackRevision++;
-      if (snapshot && queuedArgs.length === 2 && queuedArgs[1] === '--raw') {
+      if (rawStatus) {
         try {
           const raw = await this.#readLocalSnapshot(exe);
-          if (raw !== undefined) {
-            parseNowPlaying(raw);
-            return raw;
-          }
+          if (raw !== undefined) return { raw, parsed: this.parseSnapshot(raw) };
         } catch {
           // The CLI remains compatible with older and unavailable local channels.
         }
       }
       // Only the short-lived status CLI gets the smaller budget; writes stay serialized.
       const { stdout } = await this.executeFile(exe, queuedArgs, { windowsHide: true, timeout: snapshot ? 1000 : 5000, maxBuffer: 1024 * 1024, encoding: "utf8", shell: false });
-      return stdout;
+      return rawStatus ? { raw: stdout } : stdout;
     }, options);
   }
   async readDeviceList(exe, current) {
@@ -332,7 +345,19 @@ var Spotifast = class {
   }
   async snapshot() {
     const commandRevision = this.trackRevision;
-    return { ...parseNowPlaying(await this.run(["now-playing", "--raw"])), commandRevision };
+    const result = await this.#run(['now-playing', '--raw'], { rawStatus: true });
+    if (!result.parsed) {
+      // Only snapshot consumers need to parse a CLI reply. They share the
+      // result (or validation error), while raw callers keep the original text.
+      if ('parseError' in result) throw result.parseError;
+      try {
+        result.parsed = this.parseSnapshot(result.raw);
+      } catch (error) {
+        result.parseError = error;
+        throw error;
+      }
+    }
+    return { ...result.parsed, commandRevision };
   }
   open({ ordered = false } = {}) {
     return this.queue.run(async () => {

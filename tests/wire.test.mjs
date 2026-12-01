@@ -49,8 +49,18 @@ test('real Elgato SDK routes macro states and inspector failures to their origin
     send('keyDown', 'key-a', { settings: {}, isInMultiAction: true, userDesiredState: 1 });
     assert.deepEqual((await waitFor(message => message.command)).command, ['play']);
     action = 'rocks.spotifast.streamdeck.nowplaying';
-    send('willAppear', 'artwork', { controller: 'Keypad', coordinates: { column: 1, row: 0 }, settings: {}, isInMultiAction: false });
+    send('willAppear', 'artwork', { controller: 'Keypad', coordinates: { column: 1, row: 0 }, settings: { scrollText: false, showRemaining: false }, isInMultiAction: false });
     assert.equal((await waitFor(message => message.event === 'setState' && message.context === 'artwork')).payload.state, 0);
+    const artworkMessage = await waitFor(message => message.event === 'setImage' && message.context === 'artwork');
+    assert.equal(artworkMessage.payload.state, undefined, 'The SDK sends the image for both states');
+    const beforePlayback = messages.length;
+    child.send({ playbackState: 'playing' });
+    await waitFor(message => message.event === 'setState' && message.context === 'artwork' && message.payload.state === 1);
+    await waitFor(message => message.playbackState === 'playing');
+    child.send({ playbackState: 'paused' });
+    const paused = await waitFor(message => messages.indexOf(message) >= beforePlayback && message.event === 'setState' && message.context === 'artwork' && message.payload.state === 0);
+    // The ordered SDK socket puts any redundant playing-state image before this state update.
+    assert.equal(messages.slice(beforePlayback, messages.indexOf(paused)).some(message => message.event === 'setImage' && message.context === 'artwork'), false);
     for (const desired of [1, 1, 0, 0]) {
       const since = messages.length;
       send('keyDown', 'artwork', { settings: {}, isInMultiAction: true, userDesiredState: desired });

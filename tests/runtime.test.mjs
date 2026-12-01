@@ -73,6 +73,83 @@ test('artwork retries failures and expired entries without rerendering an unchan
   assert.equal(renders, 2); assert.equal(action.images.at(-1), 'replacement'); api.stop();
 });
 
+test('Now Playing updates playback state without resending the same image to an existing key', async () => {
+  const { api, client, callbacks } = await runtime();
+  const action = key();
+  const settings = { scrollText: false, showRemaining: false };
+  callbacks.onWillAppear({ action, payload: { settings } });
+  await flush();
+  assert.deepEqual(action.states, [0]);
+  assert.equal(action.images.length, 1);
+
+  client.data.state = 'playing';
+  await api.refresh();
+  assert.deepEqual(action.states, [0, 1]);
+  assert.equal(action.images.length, 1);
+
+  client.data.title = 'New song';
+  await api.refresh();
+  assert.equal(action.images.length, 2);
+  assert.match(action.images.at(-1), /^caption:New song/);
+
+  callbacks.onWillDisappear({ action });
+  const replacement = key();
+  callbacks.onWillAppear({ action: replacement, payload: { settings } });
+  await flush();
+  assert.deepEqual(replacement.images, [action.images.at(-1)]);
+  api.stop();
+});
+
+test('a superseded image write cannot suppress restoring the original image', async () => {
+  const { api, client } = await runtime({ artworkRenderer: {
+    async render(_cover, title, _artists, { showText }) { return showText ? title : 'Original'; },
+    async hasScrollingText() { return false; }
+  } });
+  const action = key();
+  const entry = { action, settings: {} };
+  api.visible.set(action.id, entry);
+  client.data.title = 'Original';
+  await api.refresh();
+
+  const pending = deferred(), sent = deferred();
+  action.setImage = async value => {
+    action.images.push(value);
+    if (value === 'Changed') { sent.resolve(); await pending.promise; }
+  };
+  client.data.title = 'Changed';
+  const stale = api.refresh();
+  await sent.promise;
+  // An image-only render can overlap a metadata refresh on the same entry.
+  entry.settings = { showText: false };
+  await api.render(entry);
+  assert.deepEqual(action.images, ['Original', 'Changed', 'Original']);
+
+  pending.resolve();
+  await stale;
+  entry.settings = {};
+  await api.render(entry);
+  assert.deepEqual(action.images, ['Original', 'Changed', 'Original', 'Changed']);
+  api.stop();
+});
+
+test('a failed image write is retried on the next refresh', async () => {
+  const { api, client, errors } = await runtime();
+  const action = key();
+  api.visible.set(action.id, { action, settings: {} });
+  await api.refresh();
+  const sendImage = action.setImage;
+  action.setImage = async () => { throw new Error('Image write failed'); };
+  client.data.title = 'New song';
+  await api.refresh();
+  assert.equal(action.images.length, 1);
+  assert.equal(errors.at(-1).message, 'Image write failed');
+  action.setImage = sendImage;
+  await api.refresh();
+  assert.equal(action.images.length, 2);
+  assert.match(action.images.at(-1), /^caption:New song/);
+  api.stop();
+});
+
 test('settings render visual changes locally and ignore identical or nonvisual settings', async () => {
   const { api, client, callbacks } = await runtime();
   const first = key('nowplaying', 'first'), other = key('nowplaying', 'other');

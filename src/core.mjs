@@ -5,7 +5,7 @@ import {promisify} from 'node:util';
 import {access} from 'node:fs/promises';
 import path from 'node:path';
 import { compactArtwork } from './compact-artwork.mjs';
-import { readLocalSnapshot } from './local-snapshot.mjs';
+import { createLocalSnapshotReader } from './local-snapshot.mjs';
 
 class LocalizedError extends Error {
   constructor(messageKey) { super(translations.createTranslator('en')(messageKey)); this.messageKey = messageKey; }
@@ -177,6 +177,7 @@ var Spotifast = class {
   customPath = "";
   cachedPath;
   configuration = 0;
+  #readLocalSnapshot = createLocalSnapshotReader();
   trackRevision = 0;
   constructor({ queue = new CommandQueue(), executeFile = execute, spawnFile = spawn, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
     this.queue = queue;
@@ -189,6 +190,7 @@ var Spotifast = class {
     if (this.customPath !== next) this.queue.cancelPending();
     this.customPath = next;
     this.cachedPath = void 0;
+    this.#readLocalSnapshot = createLocalSnapshotReader();
     this.configuration++;
   }
   async executable() {
@@ -242,7 +244,7 @@ var Spotifast = class {
       if (['next', 'previous', 'play-uri', 'transfer'].includes(queuedArgs[0])) this.trackRevision++;
       if (snapshot && queuedArgs.length === 2 && queuedArgs[1] === '--raw') {
         try {
-          const raw = await readLocalSnapshot(exe);
+          const raw = await this.#readLocalSnapshot(exe);
           if (raw !== undefined) {
             parseNowPlaying(raw);
             return raw;

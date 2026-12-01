@@ -27,6 +27,10 @@ export function createRuntime(streamDeck, {
     type: 'status', online: connected, messageKey, trackTitle: title, activeDevice, message: t(messageKey, { title })
   });
   const invalidate = entry => { entry.signature = undefined; entry.renderRevision = (entry.renderRevision || 0) + 1; };
+  function resetRenderedEntry(entry) {
+    invalidate(entry);
+    entry.renderedPicture = undefined;
+  }
   const trackKey = snapshot => JSON.stringify([snapshot?.title, snapshot?.artists, snapshot?.album, snapshot?.artUrl]);
   function clearPlaybackFeedback(entry) {
     timers.clearTimeout(entry.playbackFeedbackTimer);
@@ -78,7 +82,7 @@ export function createRuntime(streamDeck, {
     resetPlaybackFeedback();
     configured = true;
     resolveConfigured();
-    for (const entry of visible.values()) invalidate(entry);
+    for (const entry of visible.values()) resetRenderedEntry(entry);
   }
   function inspectorToken(action, requestId, scope = 'status') {
     if (streamDeck.ui.action?.id !== action.id) return;
@@ -171,12 +175,19 @@ export function createRuntime(streamDeck, {
     const signature = { title, picture, feedback: feedback && Object.values(feedback), buttonState };
     const previous = entry.signature;
     if (!current() || (previous && previous.title === title && previous.picture === picture && previous.buttonState === buttonState &&
+      (picture === undefined || entry.renderedPicture === picture) &&
       (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index]))))) return;
     if (action.isKey()) {
       if (buttonState !== undefined && (entry.signature === undefined || entry.renderedState !== buttonState)) await action.setState(buttonState);
       if (!current()) return;
-      if (picture !== undefined) await action.setImage(picture);
-      if (!current()) return;
+      if (picture !== undefined && picture !== entry.renderedPicture) {
+        // With no explicit state, setImage applies to both key states. An
+        // overlapping render must recheck the image while this write is pending.
+        entry.renderedPicture = undefined;
+        await action.setImage(picture);
+        if (!current()) return;
+        entry.renderedPicture = picture;
+      }
       if (entry.signature === undefined || entry.renderedTitle !== title) await action.setTitle(title);
     } else if (feedback) await action.setFeedback(feedback);
     if (current()) { entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState; }
@@ -520,7 +531,7 @@ export function createRuntime(streamDeck, {
     configuration++;
     updateDiagnosticConnection();
     resetPlaybackFeedback();
-    for (const entry of visible.values()) invalidate(entry);
+    for (const entry of visible.values()) resetRenderedEntry(entry);
     refresh().catch(report);
   });
   return {

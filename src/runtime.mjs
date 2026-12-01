@@ -11,6 +11,7 @@ export function createRuntime(streamDeck, {
 } = {}) {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
+  const feedbackWrites = new Map();
   let state, online = false, refreshing, refreshAgain = false, configured = false, configuration = 0;
   let lastError = '', uiSession = 0, refreshTimer;
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
@@ -30,6 +31,7 @@ export function createRuntime(streamDeck, {
   function resetRenderedEntry(entry) {
     invalidate(entry);
     entry.renderedPicture = undefined;
+    entry.renderedFeedback = undefined;
   }
   const trackKey = snapshot => JSON.stringify([snapshot?.title, snapshot?.artists, snapshot?.album, snapshot?.artUrl]);
   function clearPlaybackFeedback(entry) {
@@ -116,6 +118,28 @@ export function createRuntime(streamDeck, {
       next: 'imgs/next.png'
     };
   }
+  async function sendFeedback(entry, feedback, config, current) {
+    const { action } = entry;
+    // Serialize writes to a context, including across profile reappearances.
+    // The originating render reports its error if a previous write failed.
+    const pending = feedbackWrites.get(action.id);
+    if (pending) await pending.catch(() => {});
+    if (!current()) return;
+
+    const previous = entry.renderedFeedback;
+    const changes = previous ? Object.fromEntries(Object.entries(feedback).filter(([key, value]) => value !== previous[key])) : feedback;
+    if (!Object.keys(changes).length) return;
+
+    const write = Promise.resolve().then(async () => {
+      if (!current()) return;
+      await action.setFeedback(changes);
+      // A newer render still needs the actual values sent by this write.
+      // A configuration reset or replacement context needs a full layout.
+      if (visible.get(action.id) === entry && config === configuration) entry.renderedFeedback = feedback;
+    }).finally(() => feedbackWrites.delete(action.id));
+    feedbackWrites.set(action.id, write);
+    await write;
+  }
   async function render(entry, image, imageUrl) {
     const snapshot = state, connected = online, config = configuration;
     const revision = entry.renderRevision = (entry.renderRevision || 0) + 1;
@@ -179,30 +203,31 @@ export function createRuntime(streamDeck, {
       if (id === 'volume') feedback = { title: shortText(snapshot.title || t('volumeTitle'), 24), value: snapshot.volume === null ? '—' : snapshot.volume + '%', indicator: snapshot.volume ?? 0, icon: entry.artImage ?? 'imgs/volumeup.png' };
       if (id === 'multimedia') feedback = multimediaFeedback(entry, snapshot, true);
     }
-    // Keep image strings out of JSON serialization on every animation frame.
-    const signature = { title, picture, feedback: feedback && Object.values(feedback), buttonState };
-    const previous = entry.signature;
     if (!current()) return;
+    if (!action.isKey()) {
+      if (feedback) await sendFeedback(entry, feedback, config, current);
+      return;
+    }
+    // Keep image strings out of JSON serialization on every animation frame.
+    const signature = { title, picture, buttonState };
+    const previous = entry.signature;
     if (previous && previous.title === title && previous.picture === picture && previous.buttonState === buttonState &&
-      (picture === undefined || entry.renderedPicture === picture) &&
-      (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index])))) {
+      (picture === undefined || entry.renderedPicture === picture)) {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;
       return;
     }
-    if (action.isKey()) {
-      if (buttonState !== undefined && (entry.signature === undefined || entry.renderedState !== buttonState)) await action.setState(buttonState);
+    if (buttonState !== undefined && (entry.signature === undefined || entry.renderedState !== buttonState)) await action.setState(buttonState);
+    if (!current()) return;
+    if (picture !== undefined && picture !== entry.renderedPicture) {
+      // With no explicit state, setImage applies to both key states. An
+      // overlapping render must recheck the image while this write is pending.
+      entry.renderedPicture = undefined;
+      await action.setImage(picture);
       if (!current()) return;
-      if (picture !== undefined && picture !== entry.renderedPicture) {
-        // With no explicit state, setImage applies to both key states. An
-        // overlapping render must recheck the image while this write is pending.
-        entry.renderedPicture = undefined;
-        await action.setImage(picture);
-        if (!current()) return;
-        entry.renderedPicture = picture;
-      }
-      if (entry.signature === undefined || entry.renderedTitle !== title) await action.setTitle(title);
-    } else if (feedback) await action.setFeedback(feedback);
+      entry.renderedPicture = picture;
+    }
+    if (entry.signature === undefined || entry.renderedTitle !== title) await action.setTitle(title);
     if (current()) {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;

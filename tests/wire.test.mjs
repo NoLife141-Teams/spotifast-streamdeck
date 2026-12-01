@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 
-test('real Elgato SDK routes macro states and inspector failures to their originating action', { timeout: 15000 }, async () => {
+test('real Elgato SDK routes macro states, inspector failures and partial dial feedback to their originating action', { timeout: 15000 }, async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const temporaryRoot = path.join(root, '.local-backups');
   await mkdir(temporaryRoot, { recursive: true });
@@ -113,6 +113,18 @@ test('real Elgato SDK routes macro states and inspector failures to their origin
     await waitFor(message => message.event === 'sendToPropertyInspector' && message.payload.requestId === 'reopened-b');
     assert.equal(messages.some(message => message.event === 'sendToPropertyInspector' && message.payload.requestId === 'closed-b'), false);
     assert.equal(messages.some(message => message.event === 'setGlobalSettings'), false);
+
+    action = 'rocks.spotifast.streamdeck.multimedia';
+    send('willAppear', 'multimedia', { controller: 'Encoder', coordinates: { column: 0, row: 0 }, settings: {} });
+    const full = await waitFor(message => message.event === 'setFeedback' && message.context === 'multimedia');
+    assert.deepEqual(full.payload, {
+      artwork: 'imgs/music.png', track: 'SDK test', artist: 'Test', elapsed: '0:45', duration: '3:00', progress: 25,
+      shuffle: 'imgs/shuffle.png', previous: 'imgs/previous.png', playback: 'imgs/play.png', next: 'imgs/next.png'
+    });
+    const beforePosition = messages.length;
+    child.send({ position: 48_000 });
+    const update = await waitFor(message => messages.indexOf(message) >= beforePosition && message.event === 'setFeedback' && message.context === 'multimedia');
+    assert.deepEqual(update.payload, { elapsed: '0:48', progress: 27 });
   } finally {
     socket?.terminate();
     const ended = once(child, 'exit');

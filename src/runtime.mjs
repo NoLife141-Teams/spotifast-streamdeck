@@ -1,6 +1,6 @@
 import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
-import { ArtworkRenderer, scrollOffset } from './artwork.mjs';
+import { ArtworkRenderer, artworkClockFrame, scrollOffset } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
@@ -121,7 +121,7 @@ export function createRuntime(streamDeck, {
     if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
     if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
-    let title = '', picture, feedback, buttonState, scrollOffsets;
+    let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame;
     if (!connected) {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
@@ -145,7 +145,6 @@ export function createRuntime(streamDeck, {
           entry.scrollWidths = undefined;
           entry.scrollOffsets = undefined;
           entry.lastAnimationAt = undefined;
-          entry.lastClockAnimationAt = undefined;
         }
         const overlays = playbackOverlays(snapshot, settings, clock - sampledAt);
         if (entry.playbackFeedback && (clock >= entry.playbackFeedback.until || entry.playbackFeedback.state !== snapshot.state || entry.playbackFeedback.track !== trackKey(snapshot))) clearPlaybackFeedback(entry);
@@ -163,9 +162,9 @@ export function createRuntime(streamDeck, {
         if (!current()) return;
         entry.scrollWidths = scrollWidths;
         scrollOffsets = scrollWidths.map(width => scrollOffset(width, options.elapsedMs));
+        clockFrame = artworkClockFrame(overlays);
         Object.assign(entry, overlays);
         entry.lastAnimationAt ??= clock;
-        entry.lastClockAnimationAt ??= clock;
       }
       if (id === 'playlist') title = spotifyLinks.shortcutName(settings.displayName);
       if (['volumeup', 'volumedown', 'mute'].includes(id)) title = snapshot.volume === null ? '' : snapshot.volume + '%';
@@ -183,6 +182,7 @@ export function createRuntime(streamDeck, {
     if (previous && previous.title === title && previous.picture === picture && previous.buttonState === buttonState &&
       (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index])))) {
       entry.scrollOffsets = scrollOffsets;
+      entry.clockFrame = clockFrame;
       return;
     }
     if (action.isKey()) {
@@ -194,6 +194,7 @@ export function createRuntime(streamDeck, {
     } else if (feedback) await action.setFeedback(feedback);
     if (current()) {
       entry.scrollOffsets = scrollOffsets;
+      entry.clockFrame = clockFrame;
       entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState;
     }
   }
@@ -236,14 +237,15 @@ export function createRuntime(streamDeck, {
       if (period === 100 && !entry.playbackFeedback) {
         const elapsed = clock - entry.captionStartedAt;
         const moved = entry.scrollWidths.some((width, index) => scrollOffset(width, elapsed) !== entry.scrollOffsets?.[index]);
-        const clockDue = clock - entry.lastClockAnimationAt >= 1000;
-        if (!moved && !(clockDue && clockAnimationActive(entry, clock))) {
+        const clockChanged = !moved && state.state === 'playing' &&
+          artworkClockFrame(playbackOverlays(state, entry.settings, clock - sampledAt))
+            .some((value, index) => value !== entry.clockFrame?.[index]);
+        if (!moved && !clockChanged) {
           // A property-inspector preview can have different caption settings.
           animatePreview = true;
           continue;
         }
       }
-      if (clock - entry.lastClockAnimationAt >= 1000) entry.lastClockAnimationAt = clock;
       entries.push(entry);
     }
     const frame = !entries.length && animatePreview ? renderPreview() : renderEntries(entries);

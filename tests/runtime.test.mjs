@@ -644,10 +644,11 @@ test('a held caption still renders its playback clock and transient feedback', a
   await api.refresh();
   frames.length = 0;
   for (clock = 100; clock <= 1100; clock += 100) await api.animate();
-  assert.equal(frames.length, 1);
-  assert.equal(frames[0].positionMs, 11000);
-  assert.equal(frames[0].remainingMs, 109000);
-  assert.equal(frames[0].progress, 11000 / 120000);
+  assert.equal(frames.length, 11, 'Visible progress can change before the whole-second clock labels');
+  assert.equal(frames[0].positionMs, 10100);
+  assert.equal(frames[0].progress, 10100 / 120000);
+  assert.equal(frames[9].positionMs, 11000);
+  assert.equal(frames[9].remainingMs, 109000);
 
   await api.perform({ action }, ['play-pause']);
   client.data.state = 'paused';
@@ -655,6 +656,27 @@ test('a held caption still renders its playback clock and transient feedback', a
   clock = 1300; await api.animate();
   assert.equal(frames.at(-1).elapsedMs, 1300);
   assert.equal(frames.at(-1).playbackFeedback, 'paused');
+  api.stop();
+});
+
+test('a held caption advances clock labels at the next tick after a fractional playback second', async () => {
+  let clock = 0;
+  const frames = [];
+  const { api, client } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); },
+    async scrollingTextWidths() { return [120]; }
+  } });
+  const action = key();
+  api.visible.set(action.id, { action, settings: { showElapsed: true } });
+  client.data = { ...client.data, state: 'playing', title: 'Scrolling caption', duration: 120000, position: 10850 };
+  await api.refresh();
+  frames.length = 0;
+  clock = 100; await api.animate();
+  assert.equal(frames.length, 0, 'Subsecond movement alone does not redraw unchanged labels');
+  clock = 200; await api.animate();
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].positionMs, 11050);
+  assert.equal(frames[0].remainingMs, 108950);
   api.stop();
 });
 

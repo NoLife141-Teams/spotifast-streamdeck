@@ -2,14 +2,14 @@ import { access, readFile, realpath } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 
-const replyPrefix = 'spotifast:now ';
-const replyLimit = 16 * 1024;
+const playbackQuery = { verb: 'nowplaying', replyPrefix: 'spotifast:now ', replyLimit: 16 * 1024 };
+const deviceQuery = { verb: 'devices', replyPrefix: 'spotifast:devices ', replyLimit: 1024 * 1024 };
 const replyTimeout = 250;
 const eligibilityLifetimeMs = 5_000;
 
 export function createLocalSnapshotReader({ now = () => performance.now(), files = { access, readFile, realpath } } = {}) {
   let eligibility;
-  async function readSnapshot(executable, recheckInstallation, signal) {
+  async function readSnapshot(executable, query, recheckInstallation, signal, valid) {
     const { LOCALAPPDATA, ProgramFiles } = process.env;
     if (process.platform !== 'win32' || !LOCALAPPDATA || !path.isAbsolute(executable)) {
       eligibility = undefined;
@@ -26,23 +26,24 @@ export function createLocalSnapshotReader({ now = () => performance.now(), files
       signal?.throwIfAborted();
       eligibility = { selected, localAppData: LOCALAPPDATA, programFiles: ProgramFiles, eligible, expiresAt: checkedAt + eligibilityLifetimeMs };
     }
-    if (eligibility.eligible) return readInstanceSnapshot(LOCALAPPDATA, files.readFile, signal);
+    if (eligibility.eligible && (!valid || valid())) return readInstanceSnapshot(LOCALAPPDATA, files.readFile, query, signal, valid);
   }
-  return function readLocalSnapshot(executable, { recheckInstallation = false } = {}) {
-    if (!recheckInstallation) return readSnapshot(executable, false);
+  return function readLocalSnapshot(executable, { recheckInstallation = false, inventory = false, valid } = {}) {
+    const query = inventory ? deviceQuery : playbackQuery;
+    if (!recheckInstallation && !inventory) return readSnapshot(executable, query, false, undefined, valid);
 
-    // Seek owns the command queue while reading. Its deadline covers
-    // installation and descriptor I/O as well as the socket reply.
+    // Device commands and seek verify the selected installation on every read.
+    // Their deadline covers filesystem I/O as well as the socket reply.
     const controller = new AbortController();
     let timer;
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        const error = new Error('Spotifast local seek status timed out');
+        const error = new Error(inventory ? 'Spotifast local device query timed out' : 'Spotifast local seek status timed out');
         controller.abort(error);
         reject(error);
       }, replyTimeout);
     });
-    return Promise.race([readSnapshot(executable, true, controller.signal), deadline]).finally(() => clearTimeout(timer));
+    return Promise.race([readSnapshot(executable, query, true, controller.signal, valid), deadline]).finally(() => clearTimeout(timer));
   };
 }
 
@@ -65,11 +66,12 @@ async function isInstalled(executable, selected, localAppData, programFiles, fil
   });
 }
 
-async function readInstanceSnapshot(localAppData, readDescriptor, signal) {
+async function readInstanceSnapshot(localAppData, readDescriptor, { verb, replyPrefix, replyLimit }, signal, valid) {
   // Read the descriptor each time so a restarted player can publish a new
   // port and token. The token is sent only over the local control connection.
   const key = await readDescriptor(path.join(localAppData, 'paolino', 'spotifast', 'data', 'instance', 'instance.key'), { encoding: 'utf8', signal });
   signal?.throwIfAborted();
+  if (valid && !valid()) return;
   const descriptor = /^(\d{1,5})\r?\n([0-9a-f]{64})\r?\n$/i.exec(key);
   if (!descriptor) return;
   const port = Number(descriptor[1]);
@@ -80,7 +82,14 @@ async function readInstanceSnapshot(localAppData, readDescriptor, signal) {
     const timer = signal ? undefined : setTimeout(() => socket.destroy(new Error('Spotifast status reply timed out')), replyTimeout);
     const chunks = [];
     let bytes = 0;
-    socket.once('connect', () => socket.write(`${descriptor[2]}\nspotifast:nowplaying\n`));
+    socket.once('connect', () => {
+      try {
+        if (valid && !valid()) socket.destroy();
+        else socket.write(`${descriptor[2]}\nspotifast:${verb}\n`);
+      } catch (error) {
+        socket.destroy(error);
+      }
+    });
     socket.on('data', chunk => {
       bytes += chunk.length;
       if (bytes > replyLimit) socket.destroy(new Error('Spotifast status reply exceeded its size limit'));

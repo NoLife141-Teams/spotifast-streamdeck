@@ -173,6 +173,7 @@ var CommandQueue = class {
   }
 };
 var execute = promisify(execFile);
+const deviceRefreshMs = 500;
 var Spotifast = class {
   customPath = "";
   cachedPath;
@@ -271,27 +272,36 @@ var Spotifast = class {
       return rawStatus ? { raw: stdout } : stdout;
     }, options);
   }
+  async readDevicesOnce(exe, current) {
+    if (!current()) throw new LocalizedError('deviceStale');
+    const result = await this.executeFile(exe, ['devices', '--raw'], { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false });
+    if (!current()) throw new LocalizedError('deviceStale');
+    return parseDevices(result.stdout);
+  }
   async readDeviceList(exe, current) {
-    const read = async () => {
-      if (!current()) throw new LocalizedError('deviceStale');
-      const result = await this.executeFile(exe, ['devices', '--raw'], { windowsHide: true, timeout: 1000, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false });
-      if (!current()) throw new LocalizedError('deviceStale');
-      return parseDevices(result.stdout);
-    };
     // Upstream returns its published cache and requests refresh for NEXT read.
     // It exposes no completion marker; allow a bounded refresh window then read
     // again. Never claim this is an authoritative online-device inventory.
-    await read();
-    await this.sleep(500);
-    return read();
+    await this.readDevicesOnce(exe, current);
+    await this.sleep(deviceRefreshMs);
+    return this.readDevicesOnce(exe, current);
   }
-  devices({ valid = () => true } = {}) {
+  async devices({ valid = () => true } = {}) {
     const configuration = this.configuration;
     const current = () => configuration === this.configuration && valid();
-    return this.queue.run(async () => {
+    const options = { key: 'devices', priority: -10 };
+    const exe = await this.queue.run(async () => {
       if (!current()) throw new LocalizedError('deviceStale');
-      return this.readDeviceList(await this.executable(), current);
-    }, { key: 'devices', priority: -10 });
+      const selected = await this.executable();
+      await this.readDevicesOnce(selected, current);
+      return selected;
+    }, options);
+
+    // Inspector discovery has no write to guard, so release the shared queue
+    // while the player refreshes. Transfer keeps its entire transaction queued.
+    await this.sleep(deviceRefreshMs);
+    if (!current()) throw new LocalizedError('deviceStale');
+    return this.queue.run(() => this.readDevicesOnce(exe, current), options);
   }
   transfer(id, { valid = () => true } = {}) {
     try { deviceId(id); } catch (error) { return Promise.reject(error); }

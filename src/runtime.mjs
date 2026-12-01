@@ -610,16 +610,19 @@ export function createRuntime(streamDeck, {
     if (event.payload?.type === 'preview') return previewRequest(event);
     if (event.payload?.type === 'diagnostics') return diagnosticRequest(event);
     if (!['open', 'status', 'devices'].includes(event.payload?.type)) return;
-    const token = inspectorToken(event.action, event.payload.requestId, event.payload.type === 'devices' ? 'devices' : 'status');
+    const listingDevices = event.payload.type === 'devices';
+    const token = inspectorToken(event.action, event.payload.requestId, listingDevices ? 'devices' : 'status');
     if (!token) return;
     let config;
+    const currentDevices = () => started && config === configuration && currentInspector(token);
     try {
       await ready;
       resetPolling();
       config = configuration;
-      if (event.payload.type === 'devices') {
-        const devices = await client.devices({ valid: () => started && config === configuration && currentInspector(token) });
-        await sendStatus(token, { type: 'devices', devices, messageKey: devices.length ? 'devicesRefreshed' : 'devicesEmpty' });
+      if (listingDevices) {
+        if (!currentDevices()) return;
+        const devices = await client.devices({ valid: currentDevices });
+        if (currentDevices()) await sendStatus(token, { type: 'devices', devices, messageKey: devices.length ? 'devicesRefreshed' : 'devicesEmpty' });
         return;
       }
       if (event.payload.type === 'open') await client.open();
@@ -630,8 +633,9 @@ export function createRuntime(streamDeck, {
       await sendStatus(token, statusPayload(true, snapshot.title ? 'nowPlaying' : 'connected', snapshot.title, snapshot.device));
       if (event.payload.type === 'open') await refresh();
     } catch (error) {
-      if (event.payload.type !== 'devices' && config === configuration) updateDiagnosticConnection();
-      diagnostics.recordError(error, 'inspector'); await sendStatus(token, event.payload.type === 'devices' ? { type: 'devices', devices: [], messageKey: userError(error), failed: true } : statusPayload(false, userError(error)));
+      if (listingDevices && !currentDevices()) return;
+      if (!listingDevices && config === configuration) updateDiagnosticConnection();
+      diagnostics.recordError(error, 'inspector'); await sendStatus(token, listingDevices ? { type: 'devices', devices: [], messageKey: userError(error), failed: true } : statusPayload(false, userError(error)));
     }
     finally { if (!refreshing) schedulePoll(); }
   }

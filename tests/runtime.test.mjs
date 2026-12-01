@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRuntime } from '../src/runtime.mjs';
 import { ArtworkRenderer, scrollOffset } from '../src/artwork.mjs';
-import { UUID, LocalizedError } from '../src/core.mjs';
+import { UUID, LocalizedError, Spotifast } from '../src/core.mjs';
 
 export const deferred = () => { let resolve, reject; const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; }); return { promise, resolve, reject }; };
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -1823,6 +1823,69 @@ test('device list failures are localized without suggesting a fallback transfer'
   await api.inspectorRequest({ action, payload: { type: 'devices', requestId: 'bad-list' } });
   assert.equal(messages.at(-1).type, 'devices'); assert.equal(messages.at(-1).messageKey, 'devicesInvalid'); assert.equal(messages.at(-1).failed, true);
   assert.deepEqual(client.calls, []); api.stop();
+});
+
+test('superseded inspector refreshes skip their second inventory read and cannot publish', async () => {
+  for (const supersede of ['reopen', 'configure', 'overlap']) {
+    const waits = [], reads = [];
+    const player = new Spotifast({
+      sleep: async ms => {
+        assert.equal(ms, 500);
+        const wait = deferred();
+        waits.push(wait);
+        await wait.promise;
+      },
+      executeFile: async (_exe, args) => {
+        reads.push(args);
+        return { stdout: '[]' };
+      }
+    });
+    player.executable = async () => 'C:/Spotifast/spotifast.exe';
+    const { api, select, messages } = await runtime({ client: player });
+    const action = key('device');
+    select(action);
+    const request = requestId => api.inspectorRequest({ action, payload: { type: 'devices', requestId } });
+    const old = request('old');
+    await flush();
+    assert.equal(waits.length, 1, supersede);
+
+    let latest;
+    if (supersede === 'reopen') {
+      select(undefined);
+      select(action);
+    } else if (supersede === 'configure') api.configure({ exePath: 'D:/Spotifast/spotifast.exe' });
+    else {
+      latest = request('latest');
+      await flush();
+      assert.equal(waits.length, 2);
+    }
+    waits[0].resolve();
+    await old;
+    assert.equal(reads.length, latest ? 2 : 1, supersede);
+    assert.deepEqual(messages, [], supersede);
+    if (latest) {
+      waits[1].resolve();
+      await latest;
+      assert.equal(reads.length, 3);
+      assert.deepEqual(messages.map(({ requestId, messageKey }) => [requestId, messageKey]), [['latest', 'devicesEmpty']]);
+    }
+    api.stop();
+  }
+});
+
+test('completed device results cannot publish after reconfiguration', async () => {
+  const { api, client, select, messages } = await runtime();
+  const action = key('device');
+  select(action);
+  const waiting = deferred();
+  client.devices = () => waiting.promise;
+  const listing = api.inspectorRequest({ action, payload: { type: 'devices', requestId: 'old' } });
+  await flush();
+  api.configure({ exePath: 'D:/Spotifast/spotifast.exe' });
+  waiting.resolve([]);
+  await listing;
+  assert.deepEqual(messages, []);
+  api.stop();
 });
 
 test('a device key press cannot transfer an old target after settings change before its first await resumes', async () => {

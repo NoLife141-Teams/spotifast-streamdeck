@@ -5,7 +5,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeF
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { Spotifast } from '../src/core.mjs';
+import { Spotifast, parseNowPlaying } from '../src/core.mjs';
 import { createLocalSnapshotReader } from '../src/local-snapshot.mjs';
 
 const token = 'a'.repeat(64);
@@ -128,6 +128,75 @@ test('a missing, malformed, or stalled channel uses the CLI fallback', windowsOn
   assert.deepEqual(calls, Array.from({ length: 4 }, () => ({ exe: executable, args: ['now-playing', '--raw'] })));
   await listen(t, descriptor, socket => socket.end(`spotifast:now ${snapshot('paused', 'Recovered')}\n`));
   assert.equal((await client.snapshot()).title, 'Recovered');
+  assert.equal(calls.length, 4);
+});
+
+test('local snapshots and raw status callers share one request and one validation parse', windowsOnly, async t => {
+  const { client, calls, descriptor } = await fixture(t);
+  const raw = snapshot('playing', 'Local track') + '\n';
+  const requests = await listen(t, descriptor, socket => socket.end('spotifast:now ' + raw));
+  const parsed = [];
+  client.parseSnapshot = input => { parsed.push(input); return parseNowPlaying(input); };
+  const rawFirst = client.run(['now-playing', '--raw']);
+  const first = client.snapshot();
+  assert.equal(client.run(['now-playing', '--raw']), rawFirst);
+  const [rawResult, a, b] = await Promise.all([rawFirst, first, client.snapshot()]);
+  assert.equal(rawResult, raw);
+  assert.deepEqual(a, { ...parseNowPlaying(raw), commandRevision: 0 });
+  assert.deepEqual(a, b);
+  assert.notEqual(a, b);
+  assert.deepEqual(parsed, [raw]);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(calls, []);
+
+  await client.run(['next']);
+  const [changed, rawAgain, formatted] = await Promise.all([
+    client.snapshot(), client.run(['now-playing', '--raw']), client.run(['now-playing'])
+  ]);
+  assert.deepEqual(changed, { ...parseNowPlaying(raw), commandRevision: 1 });
+  assert.equal(rawAgain, raw);
+  assert.equal(formatted, snapshot('paused', 'CLI fallback'));
+  assert.deepEqual(parsed, [raw, raw]);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(calls.map(call => call.args), [['next'], ['now-playing']]);
+});
+
+test('coalesced fallback snapshots parse CLI text once without changing the raw contract', windowsOnly, async t => {
+  const { client, calls, descriptor } = await fixture(t);
+  const badLocal = 'paused\tincomplete\n';
+  const requests = await listen(t, descriptor, socket => socket.end('spotifast:now ' + badLocal));
+  const parsed = [];
+  client.parseSnapshot = input => { parsed.push(input); return parseNowPlaying(input); };
+  const goodCli = snapshot('paused', 'CLI fallback');
+  const [a, raw, b] = await Promise.all([client.snapshot(), client.run(['now-playing', '--raw']), client.snapshot()]);
+  assert.deepEqual(a, { ...parseNowPlaying(goodCli), commandRevision: 0 });
+  assert.equal(raw, goodCli);
+  assert.deepEqual(a, b);
+  assert.deepEqual(parsed, [badLocal, goodCli]);
+  assert.equal(requests.length, 1);
+  assert.equal(calls.length, 1);
+
+  parsed.length = 0;
+  const badCli = 'stale output\n';
+  client.executeFile = async (_exe, args) => {
+    calls.push({ args });
+    return { stdout: badCli };
+  };
+  const failures = [client.snapshot(), client.snapshot()];
+  const rawFallback = client.run(['now-playing', '--raw']);
+  await Promise.all(failures.map(failure => assert.rejects(failure, { messageKey: 'unknownResponse' })));
+  assert.equal(await rawFallback, badCli);
+  assert.deepEqual(parsed, [badLocal, badCli]);
+  assert.equal(requests.length, 2);
+  assert.equal(calls.length, 2);
+
+  parsed.length = 0;
+  await unlink(descriptor);
+  assert.equal(await client.run(['now-playing', '--raw']), badCli);
+  assert.deepEqual(parsed, []);
+  assert.equal(await client.snapshot().catch(error => error.messageKey), 'unknownResponse');
+  assert.deepEqual(parsed, [badCli]);
+  assert.equal(requests.length, 2);
   assert.equal(calls.length, 4);
 });
 

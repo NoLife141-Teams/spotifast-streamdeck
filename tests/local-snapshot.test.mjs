@@ -180,6 +180,53 @@ test('seek falls back after missing, malformed or stalled local replies and for 
   ]).flat());
 });
 
+test('seek falls back when a playing local snapshot has malformed timing', windowsOnly, async t => {
+  const cliStatus = snapshot('paused', 'Track', { position: '42500' });
+  const { client, calls, executable, descriptor } = await fixture(t, { cliStatus });
+  const sampled = parseNowPlaying(snapshot('playing', 'Track'));
+  const malformed = snapshot('playing', 'Track', { position: 'invalid' });
+  let localStatus = malformed;
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${localStatus}\n`));
+  const seek = () => client.seek(['seek', '10'], { snapshot: sampled, ageMs: 0 });
+  await seek();
+
+  localStatus = 'stopped';
+  await assert.rejects(seek(), { messageKey: 'seekStale' });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(calls, [
+    { exe: executable, args: ['now-playing', '--raw'] },
+    { exe: executable, args: ['seek-to', '52'] }
+  ]);
+});
+
+test('the seek status deadline includes installation and descriptor filesystem reads', windowsOnly, async t => {
+  const { executable, descriptor } = await fixture(t);
+  const reply = snapshot('playing', 'Track');
+  const requests = await listen(t, descriptor, socket => socket.end(`spotifast:now ${reply}\n`));
+  for (const slowOperation of ['realpath', 'readFile']) {
+    let finish;
+    const delayed = new Promise(resolve => { finish = resolve; });
+    const files = { access, readFile, realpath };
+    const original = files[slowOperation];
+    files[slowOperation] = async (...args) => {
+      await delayed;
+      return original(...args);
+    };
+    const timeout = setTimeout(finish, 1500);
+    try {
+      const local = createLocalSnapshotReader({ files });
+      await assert.rejects(local(executable, { recheckInstallation: true }), /local seek status timed out/);
+    } finally {
+      clearTimeout(timeout);
+      finish();
+    }
+  }
+
+  const recovered = createLocalSnapshotReader();
+  assert.equal(await recovered(executable), reply + '\n');
+  assert.equal(requests.length, 1);
+});
+
 test('seek sends no command when neither status transport returns a valid reply', windowsOnly, async t => {
   const { client, calls, executable, descriptor } = await fixture(t, { cliStatus: 'invalid CLI response' });
   const sampled = parseNowPlaying(snapshot('playing', 'Track'));

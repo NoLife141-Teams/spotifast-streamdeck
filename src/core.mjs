@@ -312,7 +312,10 @@ var Spotifast = class {
       try {
         // The status read and the seek must refer to the same installation.
         const raw = await this.#readLocalSnapshot(exe, { recheckInstallation: true });
-        if (raw !== undefined) fresh = parseNowPlaying(raw);
+        if (raw !== undefined) {
+          const candidate = parseNowPlaying(raw);
+          if (candidate.state === 'stopped' || seekTrack(candidate)) fresh = candidate;
+        }
       } catch {
         // Older or unavailable local channels still use the bounded CLI read.
       }

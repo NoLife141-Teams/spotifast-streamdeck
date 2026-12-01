@@ -1114,6 +1114,120 @@ test('Multimedia encoder renders the current track, timing, controls and progres
   api.stop();
 });
 
+test('Multimedia updates only changed artwork, restores missing artwork and reinitializes a visible dial after wake', async () => {
+  const { api, client, callbacks } = await runtime({ artwork: { async get(url) { return url.split('/').at(-1); } } });
+  const action = dial();
+  const appear = action => callbacks.onWillAppear({ action, payload: { settings: {} } });
+  Object.assign(client.data, { title: 'Track A', artists: 'Artist', artUrl: 'https://i.scdn.co/cover-a' });
+  appear(action);
+  await flush();
+  const full = action.feedback[0];
+  assert.deepEqual(action.feedback, [full, { artwork: 'cover-a' }]);
+  assert.equal(full.artwork, 'imgs/music.png');
+  assert.equal(full.track, 'Track A');
+
+  Object.assign(client.data, { title: 'Track B', artUrl: 'https://i.scdn.co/cover-b' });
+  await api.refresh();
+  await flush();
+  assert.deepEqual(action.feedback.slice(2), [{ artwork: 'imgs/music.png', track: 'Track B' }, { artwork: 'cover-b' }]);
+  client.data.artUrl = '';
+  await api.refresh();
+  assert.deepEqual(action.feedback.at(-1), { artwork: 'imgs/music.png' });
+  await api.refresh();
+  assert.equal(action.feedback.length, 5);
+
+  client.snapshotError = new Error('offline');
+  await api.refresh();
+  assert.deepEqual(Object.keys(action.feedback.at(-1)), ['track', 'artist']);
+  client.snapshotError = undefined;
+  await api.refresh();
+  assert.deepEqual(action.feedback.at(-1), { track: 'Track B', artist: 'Artist' });
+  callbacks.wake();
+  await flush();
+  assert.deepEqual(action.feedback.at(-1), { ...full, track: 'Track B' });
+
+  callbacks.onWillDisappear({ action });
+  const replacement = dial();
+  appear(replacement);
+  await flush();
+  assert.deepEqual(replacement.feedback, [{ ...full, track: 'Track B' }]);
+  api.stop();
+});
+
+test('Volume dial retries a failed partial update from its last successful feedback', async () => {
+  const { api, client, errors } = await runtime();
+  const action = dial('volume');
+  api.visible.set(action.id, { action, settings: {} });
+  client.data.title = 'Fixed track';
+  await api.refresh();
+  assert.deepEqual(action.feedback, [{ title: 'Fixed track', value: '50%', indicator: 50, icon: 'imgs/volumeup.png' }]);
+
+  const failed = new Error('feedback failed');
+  const send = action.setFeedback;
+  action.setFeedback = async () => { throw failed; };
+  client.data.volume = 60;
+  await api.refresh();
+  assert.deepEqual(errors, [failed]);
+  action.setFeedback = send;
+  await api.refresh();
+  assert.deepEqual(action.feedback[1], { value: '60%', indicator: 60 });
+  await api.refresh();
+  assert.equal(action.feedback.length, 2);
+  api.stop();
+});
+
+test('overlapping dial renders restore the last requested values after an older write completes', async () => {
+  const { api, client } = await runtime();
+  const action = dial();
+  const entry = { action, settings: {} };
+  api.visible.set(action.id, entry);
+  const url = client.data.artUrl = 'https://i.scdn.co/cover';
+  await api.refresh();
+  await api.render(entry, 'original', url);
+
+  const writing = deferred(), finish = deferred();
+  const send = action.setFeedback;
+  action.setFeedback = async function (changes) {
+    if (changes.artwork === 'older') { writing.resolve(); await finish.promise; }
+    await send.call(this, changes);
+  };
+  const older = api.render(entry, 'older', url);
+  await writing.promise;
+  const intermediate = api.render(entry, 'superseded', url);
+  const latest = api.render(entry, 'original', url);
+  assert.equal(action.feedback.length, 2);
+  finish.resolve();
+  await Promise.all([older, intermediate, latest]);
+  assert.deepEqual(action.feedback.slice(2), [{ artwork: 'older' }, { artwork: 'original' }]);
+  await api.refresh();
+  assert.equal(action.feedback.length, 4);
+  api.stop();
+});
+
+test('a write from before a configuration reset cannot become the dial feedback baseline', async () => {
+  const { api, client } = await runtime();
+  const action = dial('volume');
+  const entry = { action, settings: {} };
+  api.visible.set(action.id, entry);
+  client.data.title = 'Fixed track';
+
+  const writing = deferred(), finish = deferred();
+  const send = action.setFeedback;
+  action.setFeedback = async function (changes) {
+    if (!this.feedback.length) { writing.resolve(); await finish.promise; }
+    await send.call(this, changes);
+  };
+  const older = api.refresh();
+  await writing.promise;
+  api.configure({ language: 'en' });
+  const newer = api.render(entry);
+  finish.resolve();
+  await Promise.all([older, newer]);
+  const full = { title: 'Fixed track', value: '50%', indicator: 50, icon: 'imgs/volumeup.png' };
+  assert.deepEqual(action.feedback, [full, full]);
+  api.stop();
+});
+
 test('dial rotation keeps volume as the default for existing settings', async () => {
   const { api, client, callbacks } = await runtime();
   callbacks.onDialRotate({ action: key('volume'), payload: { settings: {}, ticks: -2 } }); await flush();

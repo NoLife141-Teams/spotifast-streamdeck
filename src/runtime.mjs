@@ -1,13 +1,15 @@
 import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
-import { ArtworkRenderer, artworkClockFrame, scrollOffset } from './artwork.mjs';
+import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
 
+const EMPTY_CLOCK_FRAME = artworkClockFrame({});
+
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
-  timers = { setTimeout, clearTimeout, setInterval, clearInterval }, now = () => performance.now()
+  timers = { setTimeout, clearTimeout }, now = () => performance.now()
 } = {}) {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
@@ -17,7 +19,7 @@ export function createRuntime(streamDeck, {
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
   let diagnosticOnline = false, diagnosticHasPlayback = false;
   let failures = 0, retryRevision = 0;
-  let sampledAt = 0, animationInterval, animationPeriod, animating, started = false;
+  let sampledAt = 0, animationTimer, animationDeadline = Infinity, animating, started = false;
   let playbackRequest, preview;
   let resolveConfigured;
   const ready = new Promise(resolve => { resolveConfigured = resolve; });
@@ -54,8 +56,7 @@ export function createRuntime(streamDeck, {
       if (visible.get(entry.action.id) !== entry || entry.playbackFeedback !== feedback) return;
       clearPlaybackFeedback(entry);
       invalidate(entry);
-      updateAnimationTimer();
-      render(entry).catch(report);
+      render(entry).finally(updateAnimationTimer).catch(report);
     }, 1000);
   }
   function confirmPlayback(snapshot) {
@@ -85,6 +86,7 @@ export function createRuntime(streamDeck, {
     configured = true;
     resolveConfigured();
     for (const entry of visible.values()) resetRenderedEntry(entry);
+    updateAnimationTimer();
   }
   function inspectorToken(action, requestId, scope = 'status') {
     if (streamDeck.ui.action?.id !== action.id) return;
@@ -154,6 +156,7 @@ export function createRuntime(streamDeck, {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
       entry.scrollWidths = undefined;
+      entry.lastAnimationAt = undefined;
       title = t('openButton');
       if (id === 'nowplaying') picture = 'imgs/music.png';
       feedback = id === 'multimedia' ? multimediaFeedback(entry, undefined, false) : { title: 'Spotifast', value: t('offline'), indicator: 0, icon: 'imgs/music.png' };
@@ -173,6 +176,7 @@ export function createRuntime(streamDeck, {
           entry.captionStartedAt = clock;
           entry.scrollWidths = undefined;
           entry.scrollOffsets = undefined;
+          entry.clockFrame = undefined;
           entry.lastAnimationAt = undefined;
         }
         const overlays = playbackOverlays(snapshot, settings, clock - sampledAt);
@@ -191,7 +195,6 @@ export function createRuntime(streamDeck, {
         entry.scrollWidths = scrollWidths;
         scrollOffsets = scrollWidths.map(width => scrollOffset(width, options.elapsedMs));
         clockFrame = artworkClockFrame(overlays);
-        Object.assign(entry, overlays);
         entry.lastAnimationAt ??= clock;
       }
       if (id === 'playlist') title = spotifyLinks.shortcutName(settings.displayName);
@@ -253,68 +256,96 @@ export function createRuntime(streamDeck, {
       default: return false;
     }
   }
-  async function renderEntries(entries, image, url) {
+  async function renderEntries(entries, image, url, includePreview = true) {
     const results = await Promise.allSettled(entries.map(entry => render(entry, image, url)));
     for (const result of results) if (result.status === 'rejected') report(result.reason);
-    if (entries.length) await renderPreview();
+    if (entries.length && includePreview) await renderPreview();
   }
-  function entryAnimationPeriod(entry, clock = now()) {
-    if (!started || !online) return undefined;
-    const actionId = suffix(entry.action);
-    if (actionId === 'multimedia') {
-      const elapsed = Math.max(0, clock - sampledAt), display = playbackDisplay(state, elapsed);
-      return state.state === 'playing' && display.positionMs !== undefined && elapsed < 5000 ? 1000 : undefined;
+  function artworkAnimationDeadline(entry, clock, fast = false) {
+    if (!entry.scrollWidths) return Infinity;
+    const { playbackFeedback, scrollWidths, settings, captionStartedAt } = entry;
+    const period = fast || playbackFeedback || scrollWidths.length ? 100 : 1000;
+    const first = (entry.lastAnimationAt ?? clock) + period;
+    const nextTick = time => first + Math.max(0, Math.ceil((time - first) / period)) * period;
+    // Widths can be available before the SDK accepts the first frame.
+    const deliveredClockFrame = entry.clockFrame ?? EMPTY_CLOCK_FRAME;
+    const clockChanged = at => artworkClockFrame(playbackOverlays(state, settings, at - sampledAt))
+      .some((value, index) => value !== deliveredClockFrame[index]);
+    const captionChanged = at => scrollWidths.some((width, index) =>
+      scrollOffset(width, at - captionStartedAt) !== entry.scrollOffsets?.[index]);
+    if (first <= clock && (captionChanged(clock) || (state.state === 'playing' && clockChanged(clock)))) return clock;
+    const next = nextTick(clock);
+    let deadline = entry.previewRetryAt ?? Infinity;
+    // A rendered caption can hold at either end. Find the first changed
+    // quantized frame on its existing 100 ms lane, even on wide tracks.
+    for (let index = 0; index < scrollWidths.length; index++) {
+      deadline = Math.min(deadline, captionStartedAt +
+        nextScrollFrame(scrollWidths[index], next - captionStartedAt, period, entry.scrollOffsets?.[index]));
     }
-    if (actionId !== 'nowplaying') return undefined;
-    // Render an expired badge once as well, in case its expiry callback was delayed.
-    if (entry.playbackFeedback || entry.scrollWidths?.length) return 100;
-    return clockAnimationActive(entry, clock) ? 1000 : undefined;
+    if (state.state === 'playing') {
+      // Cached playback advances monotonically through its last clamped frame.
+      deadline = Math.min(deadline, firstChangedFrame(next, sampledAt + 5000, period, clockChanged));
+    }
+    if (playbackFeedback) {
+      // The badge is fully opaque before the fade. Keep the expiry timer as
+      // a fallback when a fade frame does not fall before expiry.
+      if (!entry.signature) deadline = Math.min(deadline, Math.max(clock, first));
+      const fade = playbackFeedback.until - 200;
+      if (first <= clock && clock > fade) return clock;
+      const firstFade = first + Math.max(0, Math.floor((fade - first) / period) + 1) * period;
+      deadline = Math.min(deadline, firstFade, playbackFeedback.until);
+    }
+    return deadline;
   }
-  function clockAnimationActive(entry, clock) {
-    const elapsed = Math.max(0, clock - sampledAt);
-    const display = playbackDisplay(state, elapsed), overlays = playbackOverlays(state, entry.settings, elapsed);
-    const hasClock = Object.values(overlays).some(value => value !== undefined);
-    const finalFrame = Object.entries(overlays).some(([key, value]) => value !== undefined && entry[key] !== value);
-    // Every optional clock shares the existing one-second animation lane,
-    // including its last clamped frame before a stale sample goes idle.
-    return state.state === 'playing' && hasClock && ((elapsed < 5000 && display.remainingMs !== 0) || finalFrame);
+  function previewAnimationDeadline(request, clock) {
+    // Visible scrolling keys and badges previously drove preview clocks on
+    // their fast lane. Keep that cadence without repainting stationary keys.
+    for (const entry of visible.values()) {
+      if (entry.playbackFeedback || entry.scrollWidths?.length) return artworkAnimationDeadline(request, clock, true);
+    }
+    return artworkAnimationDeadline(request, clock);
+  }
+  function entryAnimationDeadline(entry, clock) {
+    const id = suffix(entry.action);
+    if (id === 'nowplaying') return artworkAnimationDeadline(entry, clock);
+    if (id !== 'multimedia' || state.state !== 'playing' || !Number.isFinite(state.position)) return Infinity;
+    const deadline = Math.max(clock, (entry.lastAnimationAt ?? sampledAt) + 1000);
+    return deadline < sampledAt + 5000 ? deadline : Infinity;
   }
   function animate() {
     if (animating) return animating;
     if (!started || !online) return Promise.resolve();
     const clock = now();
-    const entries = [];
-    let animatePreview = false;
-    for (const entry of visible.values()) {
-      const period = entryAnimationPeriod(entry, clock);
-      if (period === undefined || clock - (entry.lastAnimationAt ?? -Infinity) < period) continue;
-      entry.lastAnimationAt = clock;
-      if (period === 100 && !entry.playbackFeedback) {
-        const elapsed = clock - entry.captionStartedAt;
-        const moved = entry.scrollWidths.some((width, index) => scrollOffset(width, elapsed) !== entry.scrollOffsets?.[index]);
-        const clockChanged = !moved && state.state === 'playing' &&
-          artworkClockFrame(playbackOverlays(state, entry.settings, clock - sampledAt))
-            .some((value, index) => value !== entry.clockFrame?.[index]);
-        if (!moved && !clockChanged) {
-          // A property-inspector preview can have different caption settings.
-          animatePreview = true;
-          continue;
-        }
-      }
-      entries.push(entry);
+    const entries = [...visible.values()].filter(entry => entryAnimationDeadline(entry, clock) <= clock);
+    const request = preview;
+    const animatePreview = request && currentInspector(request.token) && previewAnimationDeadline(request, clock) <= clock;
+    for (const entry of entries) entry.lastAnimationAt = clock;
+    if (animatePreview) {
+      request.lastAnimationAt = clock;
+      if (request.previewRetryAt <= clock) request.previewRetryAt = undefined;
     }
-    const frame = !entries.length && animatePreview ? renderPreview() : renderEntries(entries);
+    const frame = Promise.all([renderEntries(entries, undefined, undefined, false), animatePreview && renderPreview().catch(report)]);
     animating = frame.finally(() => { animating = undefined; updateAnimationTimer(); });
     return animating;
   }
   function updateAnimationTimer() {
-    const periods = [...visible.values()].map(entry => entryAnimationPeriod(entry)).filter(period => period !== undefined);
-    const period = periods.length ? Math.min(...periods) : undefined;
-    if (period === animationPeriod) return;
-    timers.clearInterval(animationInterval);
-    animationInterval = undefined;
-    animationPeriod = period;
-    if (period !== undefined) animationInterval = timers.setInterval(() => animate().catch(report), period);
+    const clock = now();
+    let deadline = Infinity;
+    if (started && online && !animating) {
+      for (const entry of visible.values()) deadline = Math.min(deadline, entryAnimationDeadline(entry, clock));
+      if (preview && currentInspector(preview.token)) deadline = Math.min(deadline, previewAnimationDeadline(preview, clock));
+    }
+    if (deadline === animationDeadline) return;
+    timers.clearTimeout(animationTimer);
+    animationTimer = undefined;
+    animationDeadline = deadline;
+    if (deadline !== Infinity) {
+      animationTimer = timers.setTimeout(function onAnimationTimer() {
+        animationTimer = undefined;
+        animationDeadline = Infinity;
+        return animate().catch(report);
+      }, Math.max(0, Math.ceil(deadline - clock)));
+    }
   }
   function requestArtwork() {
     const url = started && online && [...visible.values()].some(entry => ['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) ? state?.artUrl : undefined;
@@ -337,6 +368,7 @@ export function createRuntime(streamDeck, {
         else entry.artSampledAt = now();
       }
       await renderEntries(changed, image, url);
+      updateAnimationTimer();
     }).catch(report).finally(() => { if (artworkRequests.get(url) === task) artworkRequests.delete(url); });
     artworkRequests.set(url, task);
   }
@@ -463,18 +495,55 @@ export function createRuntime(streamDeck, {
     if (!request || !currentInspector(request.token)) return;
     const snapshot = state, config = configuration, connected = online;
     const entry = visible.get(request.token.actionId), clock = now();
+    const revision = request.renderRevision = (request.renderRevision ?? 0) + 1;
     let image;
     if (connected) {
-      const options = { ...request.settings, ...playbackOverlays(snapshot, request.settings, clock - sampledAt),
-        elapsedMs: Math.max(0, clock - (entry?.captionStartedAt ?? request.startedAt)) };
+      const captionStartedAt = entry?.captionStartedAt ?? request.startedAt;
+      const overlays = playbackOverlays(snapshot, request.settings, clock - sampledAt);
+      const options = { ...request.settings, ...overlays, elapsedMs: Math.max(0, clock - captionStartedAt) };
       const cover = entry?.artUrl === snapshot.artUrl ? entry.artImage : undefined;
-      image = await artworkRenderer.render(cover, snapshot.title || t('noTrack'), snapshot.title ? snapshot.artists : '', options);
+      const title = snapshot.title || t('noTrack'), artists = snapshot.title ? snapshot.artists : '';
+      image = await artworkRenderer.render(cover, title, artists, options);
+      const captionKey = JSON.stringify([title, artists, captionStartedAt]);
+      const scrollWidths = captionKey === request.captionKey ? request.scrollWidths :
+        await artworkRenderer.scrollingTextWidths(title, artists, options);
+      if (!currentPreview()) return;
+      if (captionKey !== request.captionKey) request.lastAnimationAt = clock;
+      request.captionKey = captionKey;
+      request.captionStartedAt = captionStartedAt;
+      request.scrollWidths = scrollWidths;
+      request.scrollOffsets = scrollWidths.map(width => scrollOffset(width, options.elapsedMs));
+      request.clockFrame = artworkClockFrame(overlays);
+    } else {
+      request.captionKey = undefined;
+      request.scrollWidths = undefined;
     }
-    if (request !== preview || snapshot !== state || config !== configuration || connected !== online) return;
+    function currentPreview() {
+      return request === preview && revision === request.renderRevision && currentInspector(request.token) &&
+        snapshot === state && config === configuration && connected === online;
+    }
+    if (!currentPreview()) return;
     const messageKey = !connected ? 'previewOffline' : !snapshot.title || snapshot.state === 'stopped' ? 'previewNoPlayback' : 'previewLive';
-    if (request.image === image && request.messageKey === messageKey) return;
-    await sendStatus(request.token, { type: 'preview', online: connected, image, messageKey });
-    request.image = image; request.messageKey = messageKey;
+    if (request.image !== image || request.messageKey !== messageKey) {
+      try {
+        await sendStatus(request.token, { type: 'preview', online: connected, image, messageKey });
+      } catch (error) {
+        if (connected && currentPreview()) {
+          // The frame was measured but never delivered. Retry during the hold.
+          request.previewRetryAt = now() + 100;
+          updateAnimationTimer();
+        }
+        throw error;
+      }
+    }
+    if (currentPreview()) {
+      request.image = image;
+      request.messageKey = messageKey;
+      if (request.previewRetryAt !== undefined) {
+        request.previewRetryAt = undefined;
+        updateAnimationTimer();
+      }
+    }
   }
   async function previewRequest(event) {
     if (suffix(event.action) !== 'nowplaying') return;
@@ -482,7 +551,8 @@ export function createRuntime(streamDeck, {
     if (!token) return;
     // Preview settings are allowlisted and never persisted or applied to keys.
     preview = { token, settings: artworkSettings(event.payload.settings ?? visible.get(event.action.id)?.settings), startedAt: now() };
-    await renderPreview();
+    updateAnimationTimer();
+    await renderPreview().finally(updateAnimationTimer);
   }
   async function diagnosticRequest(event) {
     const token = inspectorToken(event.action, event.payload.requestId, 'diagnostics');
@@ -533,12 +603,12 @@ export function createRuntime(streamDeck, {
     }
     finally { if (!refreshing) schedulePoll(); }
   }
-  streamDeck.ui.onDidAppear(() => { uiSession++; uiRevisions.clear(); preview = undefined; });
+  streamDeck.ui.onDidAppear(() => { uiSession++; uiRevisions.clear(); preview = undefined; updateAnimationTimer(); });
   streamDeck.ui.onDidDisappear(() => {
     // SDK 3 updates ui.action before invoking this listener and retains it for
     // late unrelated or overlapping disappearance events. Only a true close
     // ends the current session; every appearance still starts a fresh one.
-    if (!streamDeck.ui.action) { uiSession++; uiRevisions.clear(); preview = undefined; }
+    if (!streamDeck.ui.action) { uiSession++; uiRevisions.clear(); preview = undefined; updateAnimationTimer(); }
   });
   streamDeck.actions.onWillAppear(event => {
     visible.set(event.action.id, { action: event.action, settings: event.payload.settings ?? {} });
@@ -565,7 +635,7 @@ export function createRuntime(streamDeck, {
     if (!changed) return;
     invalidate(entry);
     updateAnimationTimer();
-    render(entry).then(async () => { updateAnimationTimer(); await renderPreview(); }).catch(report);
+    render(entry).then(renderPreview).finally(updateAnimationTimer).catch(report);
   });
   streamDeck.settings.onDidReceiveGlobalSettings(event => { configure(event.settings); refresh().catch(report); });
   streamDeck.actions.onKeyDown(event => {
@@ -613,6 +683,7 @@ export function createRuntime(streamDeck, {
     updateDiagnosticConnection();
     resetPlaybackFeedback();
     for (const entry of visible.values()) resetRenderedEntry(entry);
+    updateAnimationTimer();
     refresh().catch(report);
   });
   return {
@@ -624,6 +695,6 @@ export function createRuntime(streamDeck, {
       streamDeck.logger.info(t('started', { count: actions.length }));
       await refresh();
     },
-    stop() { started = false; preview = undefined; requestArtwork(); resetPolling(); resetPlaybackFeedback(); timers.clearInterval(animationInterval); animationInterval = undefined; animationPeriod = undefined; }
+    stop() { started = false; preview = undefined; requestArtwork(); resetPolling(); resetPlaybackFeedback(); updateAnimationTimer(); }
   };
 }

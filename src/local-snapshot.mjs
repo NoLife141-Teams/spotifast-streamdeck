@@ -9,7 +9,7 @@ const eligibilityLifetimeMs = 5_000;
 
 export function createLocalSnapshotReader({ now = () => performance.now(), files = { access, readFile, realpath } } = {}) {
   let eligibility;
-  return async function readLocalSnapshot(executable) {
+  return async function readLocalSnapshot(executable, { recheckInstallation = false } = {}) {
     const { LOCALAPPDATA, ProgramFiles } = process.env;
     if (process.platform !== 'win32' || !LOCALAPPDATA || !path.isAbsolute(executable)) {
       eligibility = undefined;
@@ -19,7 +19,7 @@ export function createLocalSnapshotReader({ now = () => performance.now(), files
     const selected = path.resolve(executable).toLowerCase();
     const checkedAt = now();
     // Keep installation changes observable without resolving paths on every poll.
-    if (eligibility?.selected !== selected || eligibility.localAppData !== LOCALAPPDATA ||
+    if (recheckInstallation || eligibility?.selected !== selected || eligibility.localAppData !== LOCALAPPDATA ||
         eligibility.programFiles !== ProgramFiles || checkedAt >= eligibility.expiresAt) {
       eligibility = undefined;
       const eligible = await isInstalled(executable, selected, LOCALAPPDATA, ProgramFiles, files);

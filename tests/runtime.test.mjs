@@ -182,6 +182,114 @@ function fireRefresh(timeouts) {
   return id.delay;
 }
 
+test('six unchanged status polls skip all four static keys after warm-up', async () => {
+  let clock = 0, renders = 0;
+  const { api, client, timeouts } = await runtime({ now: () => clock });
+  const keys = ['next', 'previous', 'playlist', 'restart'].map(id => key(id));
+  for (const action of keys) {
+    api.visible.set(action.id, { action, get settings() { renders++; return {}; } });
+  }
+  await api.refresh();
+  assert.equal(renders, 4);
+  renders = 0;
+  const writes = () => keys.reduce((count, action) => count + action.states.length + action.titles.length + action.images.length, 0);
+  const initialWrites = writes();
+  for (clock = 1500; clock <= 10000; clock += 1500) {
+    assert.equal(fireRefresh(timeouts), 1500);
+    await flush();
+  }
+  assert.equal(client.reads, 7);
+  assert.equal(renders, 0);
+  assert.equal(writes(), initialWrites);
+  api.stop();
+});
+
+test('polls render only the lightweight keys affected by a playback change', async () => {
+  const { api, client } = await runtime();
+  const entries = ['next', 'playpause', 'shuffle', 'repeat', 'like', 'volumeup', 'volumedown', 'mute', 'device'].map(id => {
+    const action = key(id);
+    const entry = { action, settings: {} };
+    api.visible.set(id, entry);
+    return entry;
+  });
+  await api.refresh();
+  const revisions = () => entries.map(entry => entry.renderRevision);
+  const initial = revisions();
+  Object.assign(client.data, { title: 'Another song', position: 2000, state: 'stopped', saved: 'unknown' });
+  await api.refresh();
+  assert.deepEqual(revisions(), initial);
+
+  Object.assign(client.data, { state: 'playing', repeat: 'track', volume: 75, device: 'Speakers' });
+  await api.refresh();
+  const affected = ['playpause', 'repeat', 'volumeup', 'volumedown', 'mute', 'device'];
+  assert.deepEqual(revisions(), initial.map((revision, index) => revision + Number(affected.includes(entries[index].action.id))));
+  assert.deepEqual(entries.map(({ action }) => action.titles.at(-1)), ['', '', '', '1', '', '75%', '75%', '75%', 'Speakers']);
+  assert.equal(entries[1].action.states.at(-1), 1);
+  api.stop();
+});
+
+test('mixed pages preserve fresh clock samples, settings renders and connection transitions', async () => {
+  let clock = 0;
+  const { api, client, callbacks } = await runtime({
+    now: () => clock,
+    artworkRenderer: { async render(_image, _title, _artists, { positionMs }) { return String(positionMs); } }
+  });
+  const playlist = key('playlist'), artwork = key();
+  Object.assign(client.data, { state: 'playing', title: 'Track', position: 1000, duration: 120000 });
+  callbacks.onWillAppear({ action: playlist, payload: { settings: { displayName: 'Original' } } });
+  callbacks.onWillAppear({ action: artwork, payload: { settings: { showText: false, showElapsed: true } } });
+  await flush();
+  assert.deepEqual(playlist.titles, ['Original']);
+  assert.equal(artwork.images.at(-1), '1000');
+
+  const playlistEntry = api.visible.get(playlist.id);
+  const previousRevision = playlistEntry.renderRevision;
+  clock = 1500;
+  client.data.position = 5000;
+  await api.refresh();
+  assert.equal(playlistEntry.renderRevision, previousRevision);
+  assert.equal(artwork.images.at(-1), '5000');
+  clock = 2500;
+  await api.animate();
+  assert.equal(artwork.images.at(-1), '6000');
+
+  const next = key('next');
+  callbacks.onWillAppear({ action: next, payload: {} });
+  await flush();
+  assert.deepEqual(next.titles, [''], 'A newly visible key gets an initial render');
+  assert.equal(playlistEntry.renderRevision, previousRevision);
+  callbacks.settings({ action: playlist, payload: { settings: { displayName: 'Renamed' } } });
+  await flush();
+  assert.deepEqual(playlist.titles, ['Original', 'Renamed']);
+
+  client.snapshotError = new Error('offline');
+  await api.refresh();
+  assert.equal(playlist.titles.at(-1), 'Ouvrir\nSpotifast');
+  assert.equal(artwork.images.at(-1), 'imgs/music.png');
+  client.snapshotError = undefined;
+  await api.refresh();
+  assert.deepEqual(playlist.titles, ['Original', 'Renamed', 'Ouvrir\nSpotifast', 'Renamed']);
+  assert.equal(artwork.images.at(-1), '5000');
+  api.stop();
+});
+
+test('a lightweight key retries a failed write on an identical status sample', async () => {
+  const { api, client, errors } = await runtime();
+  const action = key('device');
+  api.visible.set(action.id, { action, settings: {} });
+  await api.refresh();
+  const originalTitle = action.titles.at(-1), sendTitle = action.setTitle;
+  action.setTitle = async () => { throw new Error('Title write failed'); };
+  client.data.device = 'Headphones';
+  await api.refresh();
+  assert.deepEqual(action.titles, [originalTitle]);
+  assert.equal(errors.at(-1).message, 'Title write failed');
+  action.setTitle = sendTitle;
+  await api.refresh();
+  assert.deepEqual(action.titles, [originalTitle, 'Headphones']);
+  api.stop();
+});
+
 test('status polling waits until a slow snapshot completes before scheduling another read', async () => {
   let clock = 0;
   const { api, client, callbacks, timeouts, animationTimers } = await runtime({ now: () => clock });
@@ -1197,6 +1305,120 @@ test('Multimedia encoder renders the current track, timing, controls and progres
   assert.equal(feedback.shuffle, 'imgs/shuffle-active.png');
   assert.equal(feedback.playback, 'imgs/pause-active.png');
   assert.equal(action.feedback.at(-1).artwork, 'imgs/music.png');
+  api.stop();
+});
+
+test('Multimedia updates only changed artwork, restores missing artwork and reinitializes a visible dial after wake', async () => {
+  const { api, client, callbacks } = await runtime({ artwork: { async get(url) { return url.split('/').at(-1); } } });
+  const action = dial();
+  const appear = action => callbacks.onWillAppear({ action, payload: { settings: {} } });
+  Object.assign(client.data, { title: 'Track A', artists: 'Artist', artUrl: 'https://i.scdn.co/cover-a' });
+  appear(action);
+  await flush();
+  const full = action.feedback[0];
+  assert.deepEqual(action.feedback, [full, { artwork: 'cover-a' }]);
+  assert.equal(full.artwork, 'imgs/music.png');
+  assert.equal(full.track, 'Track A');
+
+  Object.assign(client.data, { title: 'Track B', artUrl: 'https://i.scdn.co/cover-b' });
+  await api.refresh();
+  await flush();
+  assert.deepEqual(action.feedback.slice(2), [{ artwork: 'imgs/music.png', track: 'Track B' }, { artwork: 'cover-b' }]);
+  client.data.artUrl = '';
+  await api.refresh();
+  assert.deepEqual(action.feedback.at(-1), { artwork: 'imgs/music.png' });
+  await api.refresh();
+  assert.equal(action.feedback.length, 5);
+
+  client.snapshotError = new Error('offline');
+  await api.refresh();
+  assert.deepEqual(Object.keys(action.feedback.at(-1)), ['track', 'artist']);
+  client.snapshotError = undefined;
+  await api.refresh();
+  assert.deepEqual(action.feedback.at(-1), { track: 'Track B', artist: 'Artist' });
+  callbacks.wake();
+  await flush();
+  assert.deepEqual(action.feedback.at(-1), { ...full, track: 'Track B' });
+
+  callbacks.onWillDisappear({ action });
+  const replacement = dial();
+  appear(replacement);
+  await flush();
+  assert.deepEqual(replacement.feedback, [{ ...full, track: 'Track B' }]);
+  api.stop();
+});
+
+test('Volume dial retries a failed partial update from its last successful feedback', async () => {
+  const { api, client, errors } = await runtime();
+  const action = dial('volume');
+  api.visible.set(action.id, { action, settings: {} });
+  client.data.title = 'Fixed track';
+  await api.refresh();
+  assert.deepEqual(action.feedback, [{ title: 'Fixed track', value: '50%', indicator: 50, icon: 'imgs/volumeup.png' }]);
+
+  const failed = new Error('feedback failed');
+  const send = action.setFeedback;
+  action.setFeedback = async () => { throw failed; };
+  client.data.volume = 60;
+  await api.refresh();
+  assert.deepEqual(errors, [failed]);
+  action.setFeedback = send;
+  await api.refresh();
+  assert.deepEqual(action.feedback[1], { value: '60%', indicator: 60 });
+  await api.refresh();
+  assert.equal(action.feedback.length, 2);
+  api.stop();
+});
+
+test('overlapping dial renders restore the last requested values after an older write completes', async () => {
+  const { api, client } = await runtime();
+  const action = dial();
+  const entry = { action, settings: {} };
+  api.visible.set(action.id, entry);
+  const url = client.data.artUrl = 'https://i.scdn.co/cover';
+  await api.refresh();
+  await api.render(entry, 'original', url);
+
+  const writing = deferred(), finish = deferred();
+  const send = action.setFeedback;
+  action.setFeedback = async function (changes) {
+    if (changes.artwork === 'older') { writing.resolve(); await finish.promise; }
+    await send.call(this, changes);
+  };
+  const older = api.render(entry, 'older', url);
+  await writing.promise;
+  const intermediate = api.render(entry, 'superseded', url);
+  const latest = api.render(entry, 'original', url);
+  assert.equal(action.feedback.length, 2);
+  finish.resolve();
+  await Promise.all([older, intermediate, latest]);
+  assert.deepEqual(action.feedback.slice(2), [{ artwork: 'older' }, { artwork: 'original' }]);
+  await api.refresh();
+  assert.equal(action.feedback.length, 4);
+  api.stop();
+});
+
+test('a write from before a configuration reset cannot become the dial feedback baseline', async () => {
+  const { api, client } = await runtime();
+  const action = dial('volume');
+  const entry = { action, settings: {} };
+  api.visible.set(action.id, entry);
+  client.data.title = 'Fixed track';
+
+  const writing = deferred(), finish = deferred();
+  const send = action.setFeedback;
+  action.setFeedback = async function (changes) {
+    if (!this.feedback.length) { writing.resolve(); await finish.promise; }
+    await send.call(this, changes);
+  };
+  const older = api.refresh();
+  await writing.promise;
+  api.configure({ language: 'en' });
+  const newer = api.render(entry);
+  finish.resolve();
+  await Promise.all([older, newer]);
+  const full = { title: 'Fixed track', value: '50%', indicator: 50, icon: 'imgs/volumeup.png' };
+  assert.deepEqual(action.feedback, [full, full]);
   api.stop();
 });
 

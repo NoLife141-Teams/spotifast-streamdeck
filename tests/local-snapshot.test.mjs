@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,18 +10,25 @@ import { Spotifast } from '../src/core.mjs';
 const token = 'a'.repeat(64);
 const snapshot = (state, title) => [state, title, 'Artist', 'Album', '1500', '120000', '45', 'off', 'off', '', 'no', 'Speaker'].join('\t');
 
-async function fixture(t) {
+async function fixture(t, { useJunction = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'spotifast-local-snapshot-'));
   const previous = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = root;
   t.after(async () => {
     if (previous === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = previous;
     await rm(root, { recursive: true, force: true });
   });
 
-  const executable = path.join(root, 'Programs', 'Spotifast', 'spotifast.exe');
-  const descriptor = path.join(root, 'paolino', 'spotifast', 'data', 'instance', 'instance.key');
+  let localAppData = root;
+  if (useJunction) {
+    const target = path.join(root, 'target');
+    await mkdir(target);
+    localAppData = path.join(root, 'alias');
+    await symlink(target, localAppData, 'junction');
+  }
+  process.env.LOCALAPPDATA = localAppData;
+  const executable = path.join(localAppData, 'Programs', 'Spotifast', 'spotifast.exe');
+  const descriptor = path.join(localAppData, 'paolino', 'spotifast', 'data', 'instance', 'instance.key');
   for (const file of [executable, descriptor]) await mkdir(path.dirname(file), { recursive: true });
   await writeFile(executable, '');
   const calls = [];
@@ -53,8 +60,8 @@ async function listen(t, descriptor, answer, secret = token) {
 
 const windowsOnly = { skip: process.platform !== 'win32' };
 
-test('latest playback changes arrive through the local channel without launching the CLI', windowsOnly, async t => {
-  const { client, calls, descriptor } = await fixture(t);
+test('local polling and restart work without the CLI when the profile path is a Windows junction', windowsOnly, async t => {
+  const { client, calls, descriptor } = await fixture(t, { useJunction: true });
   let raw = snapshot('playing', 'First track');
   const first = await listen(t, descriptor, socket => {
     socket.write('spotifast:');

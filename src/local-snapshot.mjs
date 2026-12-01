@@ -16,8 +16,13 @@ export async function readLocalSnapshot(executable) {
   if (ProgramFiles) installed.push(path.join(ProgramFiles, 'Spotifast', 'spotifast.exe'));
   const selected = path.resolve(executable).toLowerCase();
   if (!installed.some(candidate => path.resolve(candidate).toLowerCase() === selected)) return;
-  if ((await realpath(executable)).toLowerCase() !== selected) return;
-  const portableMarker = path.join(path.dirname(executable), 'spotifast-portable.txt');
+  const [directory, resolvedExecutable] = await Promise.all([
+    realpath(path.dirname(executable)), realpath(executable)
+  ]);
+  // An alias in the parent path (such as a junction or a Windows short path)
+  // is fine. The executable itself must still resolve inside that directory.
+  if (resolvedExecutable.toLowerCase() !== path.join(directory, 'spotifast.exe').toLowerCase()) return;
+  const portableMarker = path.join(directory, 'spotifast-portable.txt');
   const portable = await access(portableMarker).then(() => true, error => {
     if (error.code !== 'ENOENT') throw error;
     return false;

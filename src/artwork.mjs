@@ -4,6 +4,9 @@ import path from 'node:path';
 
 const SIZE = 72;
 const TEXT_WIDTH = 60;
+const SCROLL_HOLD_MS = 1800;
+const scrollDistance = width => Number.isFinite(width) ? Math.max(0, width - TEXT_WIDTH) : 0;
+const scrollTravel = distance => Math.max(1200, distance / 12 * 1000);
 const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const xml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[char]));
 const normalized = value => String(value ?? '').normalize('NFC').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/\s+/g, ' ').trim();
@@ -69,9 +72,9 @@ export function fitCaption(value, font, sizes = {}) {
 }
 // Hold both ends, then ease back along the same line without a wraparound jump.
 export function scrollOffset(width, elapsedMs = 0) {
-  const distance = Number.isFinite(width) ? Math.max(0, width - TEXT_WIDTH) : 0;
+  const distance = scrollDistance(width);
   if (!distance) return 0;
-  const hold = 1800, travel = Math.max(1200, distance / 12 * 1000);
+  const hold = SCROLL_HOLD_MS, travel = scrollTravel(distance);
   const phase = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0) % (2 * (hold + travel));
   const ease = progress => (1 - Math.cos(Math.PI * progress)) / 2;
   let progress = 0;
@@ -79,6 +82,31 @@ export function scrollOffset(width, elapsedMs = 0) {
   else if (phase >= hold + travel && phase <= 2 * hold + travel) progress = 1;
   else if (phase > 2 * hold + travel) progress = 1 - ease((phase - 2 * hold - travel) / travel);
   return Math.round(distance * progress * 100) / 100;
+}
+// Find the first lane tick whose visible value differs in a monotonic frame sequence.
+export function firstChangedFrame(first, last, period, changed) {
+  if (changed(first)) return first;
+  let low = 1, high = Math.max(0, Math.ceil((last - first) / period));
+  if (!high || !changed(first + high * period)) return Infinity;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (changed(first + middle * period)) high = middle;
+    else low = middle + 1;
+  }
+  return first + low * period;
+}
+export function nextScrollFrame(width, first, period, previousOffset) {
+  const distance = scrollDistance(width);
+  if (Math.round(distance * 100) === 0) return Infinity;
+  const halfCycle = SCROLL_HOLD_MS + scrollTravel(distance), phase = first % (2 * halfCycle);
+  const changed = elapsed => scrollOffset(width, elapsed) !== previousOffset;
+  // Each turning point is followed by a hold, so the next lane tick still
+  // samples the extremum. At most two legs can have the same initial offset.
+  const turn = first - phase + (phase < halfCycle ? halfCycle : 2 * halfCycle);
+  const nextFrame = firstChangedFrame(first, turn, period, changed);
+  if (nextFrame !== Infinity) return nextFrame;
+  const nextLeg = first + Math.ceil((turn - first) / period) * period;
+  return firstChangedFrame(nextLeg, turn + halfCycle, period, changed);
 }
 export function formatRemaining(milliseconds) {
   if (!Number.isFinite(milliseconds) || milliseconds < 0) return '';

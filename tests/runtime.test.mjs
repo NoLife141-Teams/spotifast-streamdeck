@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRuntime } from '../src/runtime.mjs';
-import { ArtworkRenderer } from '../src/artwork.mjs';
+import { ArtworkRenderer, scrollOffset } from '../src/artwork.mjs';
 import { UUID, LocalizedError } from '../src/core.mjs';
 
 export const deferred = () => { let resolve, reject; const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; }); return { promise, resolve, reject }; };
@@ -17,7 +17,7 @@ function dial(id = 'multimedia', instance = id) {
     async setFeedback(value) { this.feedback.push(value); }, async showAlert() { this.alerts++; } };
 }
 async function runtime(options = {}) {
-  const callbacks = {}, messages = [], warnings = [], errors = [], timeouts = new Map(), intervals = new Map();
+  const callbacks = {}, messages = [], warnings = [], errors = [], timeouts = new Map(), animationTimers = new Map();
   const client = { customPath: '', data: { state: 'paused', title: '', artists: '', volume: 50, repeat: 'off', shuffle: false, saved: 'no', artUrl: '' }, calls: [], reads: 0,
     configure(p = '') { this.customPath = p; },
     async snapshot() { this.reads++; if (this.snapshotError) throw this.snapshotError; return { ...this.data }; },
@@ -30,7 +30,16 @@ async function runtime(options = {}) {
     system: { onSystemDidWakeUp: cb => callbacks.wake = cb }, logger: { info() {}, warn(value) { warnings.push(value); }, error(error) { errors.push(error); } }
   };
   for (const name of ['onWillAppear', 'onWillDisappear', 'onKeyDown', 'onDialRotate', 'onDialDown', 'onTouchTap']) sdk.actions[name] = cb => callbacks[name] = cb;
-  const timers = { setTimeout(cb, delay) { const id = { delay }; timeouts.set(id, cb); return id; }, clearTimeout(id) { timeouts.delete(id); }, setInterval(cb, period) { const id = {}; intervals.set(id, { cb, period }); return id; }, clearInterval(id) { intervals.delete(id); } };
+  const timers = {
+    setTimeout(callback, delay) {
+      const id = { delay, at: (options.now ?? (() => performance.now()))() + delay };
+      if (callback.name === 'onAnimationTimer') animationTimers.set(id, callback);
+      else timeouts.set(id, callback);
+      return id;
+    },
+    clearTimeout(id) { timeouts.delete(id); animationTimers.delete(id); },
+    setInterval() { assert.fail('Runtime must not schedule periodic catch-up calls'); }
+  };
   const artworkRenderer = { async render(image, title, artists, options) { const picture = options.showText === false ? image || 'plain-cover' : 'caption:' + title.replace(/\s+/g, ' ') + '|' + artists + '|' + (image || ''); return picture + (options.playbackFeedback ? '|feedback:' + options.playbackFeedback : ''); } };
   const selectedRenderer = options.artworkRenderer ?? artworkRenderer;
   if (!selectedRenderer.scrollingTextWidths) selectedRenderer.scrollingTextWidths = (...args) => textMetrics.scrollingTextWidths(...args);
@@ -38,7 +47,7 @@ async function runtime(options = {}) {
   await api.start();
   // The SDK updates its current action before notifying runtime listeners.
   const select = action => { const previous = sdk.ui.action; sdk.ui.action = undefined; if (previous) callbacks.uiDisappear({ action: previous }); sdk.ui.action = action; if (action) callbacks.uiAppear({ action }); };
-  return { api, client, sdk, callbacks, messages, warnings, errors, select, timeouts, intervals };
+  return { api, client, sdk, callbacks, messages, warnings, errors, select, timeouts, animationTimers };
 }
 
 test('warm artwork refreshes render once and only a new key receives the cached cover', async () => {
@@ -175,7 +184,7 @@ function fireRefresh(timeouts) {
 
 test('status polling waits until a slow snapshot completes before scheduling another read', async () => {
   let clock = 0;
-  const { api, client, callbacks, timeouts, intervals } = await runtime({ now: () => clock });
+  const { api, client, callbacks, timeouts, animationTimers } = await runtime({ now: () => clock });
   const waiting = deferred();
   client.snapshot = async () => { client.reads++; return waiting.promise; };
   callbacks.onWillAppear({ action: key('playpause'), payload: {} });
@@ -183,7 +192,7 @@ test('status polling waits until a slow snapshot completes before scheduling ano
   clock = 10000;
   assert.equal(client.reads, 1);
   assert.equal(timeouts.size, 0);
-  assert.equal(intervals.size, 0, 'No periodic status interval can request catch-up reads');
+  assert.equal(animationTimers.size, 0, 'No periodic status interval can request catch-up reads');
   waiting.resolve(client.data); await flush();
   assert.equal(client.reads, 1);
   assert.deepEqual([...timeouts.keys()].map(id => id.delay), [1500]);
@@ -244,7 +253,7 @@ test('a user refresh during a slow read coalesces into one prompt follow-up', as
 });
 
 test('empty profiles and stop do not rearm polling after an in-flight read settles', async () => {
-  const { api, client, callbacks, timeouts, intervals } = await runtime();
+  const { api, client, callbacks, timeouts, animationTimers } = await runtime();
   assert.equal(timeouts.size, 0, 'An empty profile does not poll');
   const action = key('playpause'), first = deferred();
   client.snapshot = async () => { client.reads++; return first.promise; };
@@ -257,13 +266,13 @@ test('empty profiles and stop do not rearm polling after an in-flight read settl
   callbacks.global({ settings: { language: 'en' } });
   api.stop(); second.reject(new Error('late offline')); await flush();
   assert.equal(client.reads, 2, 'A stopped runtime cannot retry a stale configuration');
-  assert.equal(timeouts.size, 0); assert.equal(intervals.size, 0);
+  assert.equal(timeouts.size, 0); assert.equal(animationTimers.size, 0);
 });
 
 test('a pending scheduled poll lets stale countdowns render once and go idle', async () => {
   let clock = 0;
   const frames = [], waiting = deferred();
-  const { api, client, callbacks, timeouts, intervals } = await runtime({ now: () => clock, artworkRenderer: {
+  const { api, client, callbacks, timeouts, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
     async render(image, title, artists, options) { frames.push(options.remainingMs); return String(options.remainingMs); }
   } });
   const action = key(); client.data = { ...client.data, title: 'Hi', state: 'playing', duration: 120000, position: 0 };
@@ -272,7 +281,7 @@ test('a pending scheduled poll lets stale countdowns render once and go idle', a
   clock = 1500; assert.equal(fireRefresh(timeouts), 1500); await flush();
   clock = 6000; await api.animate();
   assert.equal(frames.at(-1), 115000);
-  assert.equal(intervals.size, 0); assert.equal(timeouts.size, 0);
+  assert.equal(animationTimers.size, 0); assert.equal(timeouts.size, 0);
   const count = frames.length; clock = 8000; await api.animate(); assert.equal(frames.length, count);
   waiting.reject(new Error('timeout')); await flush();
   assert.deepEqual([...timeouts.keys()].map(id => id.delay), [3000]);
@@ -455,14 +464,14 @@ test('Favorite follows the saved track state and never confirms a failed change'
 });
 
 test('artwork stays clear at rest and controls playback when all optional overlays are hidden', async () => {
-  const { api, client, callbacks, intervals } = await runtime({ artwork: { async get() { return 'cover'; } } });
+  const { api, client, callbacks, animationTimers } = await runtime({ artwork: { async get() { return 'cover'; } } });
   const action = key();
   const settings = { showText: false, scrollText: false, showRemaining: false };
   api.visible.set(action.id, { action, settings });
   client.data = { ...client.data, state: 'paused', title: 'Track', artUrl: 'https://i.scdn.co/cover' };
   await api.refresh(); await flush();
   assert.equal(action.images.at(-1), 'cover');
-  assert.ok(![...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 0);
   callbacks.onKeyDown({ action, payload: { settings } }); await flush();
   assert.deepEqual(client.calls, [['play-pause']]);
   client.data.state = 'playing'; await api.refresh();
@@ -474,7 +483,7 @@ test('artwork stays clear at rest and controls playback when all optional overla
 
 test('playback feedback waits for confirmation, fades, and restores hidden-overlay artwork without CLI reads', async () => {
   let clock = 0;
-  const { api, client, timeouts, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { return JSON.stringify(options); } } });
+  const { api, client, timeouts, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { return JSON.stringify(options); } } });
   const action = key(); api.visible.set(action.id, { action, settings: { showText: false, scrollText: false, showRemaining: false } });
   client.data = { ...client.data, state: 'playing', title: 'Track' };
   const frame = () => JSON.parse(action.images.at(-1));
@@ -483,20 +492,20 @@ test('playback feedback waits for confirmation, fades, and restores hidden-overl
   assert.equal(frame().playbackFeedback, undefined, 'Command acceptance is not playback confirmation');
   client.data.state = 'paused'; await api.refresh();
   assert.equal(frame().playbackFeedback, 'paused'); assert.equal(frame().feedbackOpacity, 1);
-  assert.ok([...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 1);
   const reads = client.reads;
   clock = 900; await api.animate(); assert.equal(frame().feedbackOpacity, 0.5);
   const [expiryId, expiry] = [...timeouts].find(([id]) => id.delay === 1000);
   clock = 1000; timeouts.delete(expiryId); expiry(); await flush();
   assert.equal(frame().playbackFeedback, undefined);
   assert.equal(client.reads, reads, 'Restoring the artwork must not query the player');
-  assert.ok(![...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 0);
   await api.perform({ action }, ['play-pause']); client.data.state = 'playing'; await api.refresh();
   assert.equal(frame().playbackFeedback, 'playing');
   expiry(); await flush(); assert.equal(frame().playbackFeedback, 'playing', 'An older expiry cannot clear newer feedback');
   clock = 2000; await api.animate(); assert.equal(frame().playbackFeedback, undefined);
   assert.ok(![...timeouts.keys()].some(id => id.delay === 1000));
-  api.stop(); assert.equal(timeouts.size, 0); assert.equal(intervals.size, 0);
+  api.stop(); assert.equal(timeouts.size, 0); assert.equal(animationTimers.size, 0);
 });
 
 test('external changes, failed commands, expired confirmations and configuration changes never show success feedback', async () => {
@@ -567,13 +576,13 @@ test('rapid presses, profile changes and new tracks cannot replay an old playbac
 test('animation advances captions and countdown without extra CLI reads, and resets for a new track', async () => {
   let clock = 1000;
   const frames = [];
-  const { api, client, callbacks, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push({ title, ...options }); return JSON.stringify([title, options]); } } });
+  const { api, client, callbacks, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push({ title, ...options }); return JSON.stringify([title, options]); } } });
   client.data = { ...client.data, state: 'playing', title: 'Very long title', artists: 'Very long artist', position: 10000, duration: 120000 };
   const action = key(); callbacks.onWillAppear({ action, payload: { settings: {} } }); await api.refresh();
   const reads = client.reads;
   assert.equal(frames.at(-1).elapsedMs, 0);
   assert.equal(frames.at(-1).remainingMs, 110000);
-  assert.ok([...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 1);
   const titles = action.titles.length;
   clock += 3200; await api.animate();
   assert.equal(frames.at(-1).elapsedMs, 3200);
@@ -583,21 +592,21 @@ test('animation advances captions and countdown without extra CLI reads, and res
   client.data = { ...client.data, title: 'New title', position: 0 }; await api.refresh();
   assert.equal(frames.at(-1).elapsedMs, 0);
   assert.equal(frames.at(-1).remainingMs, 120000);
-  callbacks.onWillDisappear({ action }); assert.ok(![...intervals.values()].some(timer => timer.period === 100));
-  api.stop(); assert.equal(intervals.size, 0);
+  callbacks.onWillDisappear({ action }); assert.equal(animationTimers.size, 0);
+  api.stop(); assert.equal(animationTimers.size, 0);
 });
 
 test('paused countdown is stable; timer, text and animation can be disabled independently', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client, callbacks, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
+  const { api, client, callbacks, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
   const action = key(); const entry = { action, settings: { showText: false } }; api.visible.set(action.id, entry);
   client.data = { ...client.data, state: 'paused', title: 'Paused', position: 10000, duration: 120000 };
   await api.refresh(); clock += 4000; await api.animate();
   assert.equal(frames.at(-1).remainingMs, 110000); assert.equal(frames.at(-1).showText, false);
   callbacks.settings({ action, payload: { settings: { showText: true, scrollText: false, showRemaining: false } } }); await api.refresh();
   assert.equal(frames.at(-1).scrollText, false); assert.equal(frames.at(-1).remainingMs, undefined);
-  assert.ok(![...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 0);
   client.snapshotError = new Error('offline'); await api.refresh(); const count = frames.length; await api.animate(); assert.equal(frames.length, count);
   api.stop();
 });
@@ -631,50 +640,50 @@ test('slow animation frames are not queued and cannot overwrite a newer track', 
 test('short paused captions stay idle and a playing countdown runs once per second', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
+  const { api, client, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
   const action = key(); api.visible.set(action.id, { action, settings: {} });
-  const periods = () => [...intervals.values()].filter(timer => timer.period !== 1500).map(timer => timer.period);
+  const periods = () => [...animationTimers.keys()].map(timer => timer.delay);
   client.data = { ...client.data, state: 'paused', title: 'Hi', position: 10000, duration: 120000 };
   await api.refresh(); assert.deepEqual(periods(), []);
   const pausedFrames = frames.length;
   clock = 2000; await api.animate(); assert.equal(frames.length, pausedFrames);
   client.data.state = 'playing'; await api.refresh(); assert.deepEqual(periods(), [1000]);
   const reads = client.reads, playingFrames = frames.length;
-  clock = 2500; await api.animate(); assert.equal(frames.length, playingFrames + 1);
+  clock = 3000; await api.animate(); assert.equal(frames.length, playingFrames + 1);
   // Even when invoked more often, a timer-only entry is throttled to one frame per second.
-  clock = 2900; await api.animate(); assert.equal(frames.length, playingFrames + 1);
-  clock = 3500; await api.animate(); assert.equal(frames.at(-1).remainingMs, 108500);
+  clock = 3500; await api.animate(); assert.equal(frames.length, playingFrames + 1);
+  clock = 4000; await api.animate(); assert.equal(frames.at(-1).remainingMs, 108000);
   assert.equal(client.reads, reads);
   client.data.state = 'paused'; await api.refresh(); assert.deepEqual(periods(), []);
-  api.stop(); assert.equal(intervals.size, 0);
+  api.stop(); assert.equal(animationTimers.size, 0);
 });
 
 test('layout, track and visibility changes enable only necessary scrolling', async () => {
-  const { api, client, callbacks, intervals } = await runtime();
+  const { api, client, callbacks, animationTimers } = await runtime({ now: () => 0 });
   const action = key();
-  const periods = () => [...intervals.values()].filter(timer => timer.period !== 1500).map(timer => timer.period);
+  const periods = () => [...animationTimers.keys()].map(timer => timer.delay);
   client.data = { ...client.data, title: 'WWWW', artists: 'WWWW' };
   callbacks.onWillAppear({ action, payload: { settings: { captionLayout: 'twoLines' } } }); await api.refresh();
   assert.deepEqual(periods(), []);
   callbacks.settings({ action, payload: { settings: { captionLayout: 'compact' } } }); await api.refresh();
-  assert.deepEqual(periods(), [100]);
+  assert.deepEqual(periods(), [1900]);
   callbacks.settings({ action, payload: { settings: { captionLayout: 'compact', scrollText: false } } }); await api.refresh();
   assert.deepEqual(periods(), []);
   callbacks.settings({ action, payload: { settings: { showText: false } } }); await api.refresh();
   assert.deepEqual(periods(), []);
-  callbacks.settings({ action, payload: { settings: {} } }); await api.refresh(); assert.deepEqual(periods(), [100]);
+  callbacks.settings({ action, payload: { settings: {} } }); await api.refresh(); assert.deepEqual(periods(), [1900]);
   client.data = { ...client.data, title: 'Hi', artists: '' }; await api.refresh(); assert.deepEqual(periods(), []);
-  client.data.title = 'A very long new track title'; await api.refresh(); assert.deepEqual(periods(), [100]);
+  client.data.title = 'A very long new track title'; await api.refresh(); assert.deepEqual(periods(), [1900]);
   callbacks.onWillDisappear({ action }); assert.deepEqual(periods(), []);
   api.stop();
 });
 
 test('changing language remeasures the localised empty-track caption', async () => {
-  const { api, client, intervals } = await runtime();
+  const { api, client, animationTimers } = await runtime({ now: () => 0 });
   const action = key();
   api.visible.set(action.id, { action, settings: {} });
   client.data = { ...client.data, state: 'stopped', title: '', artists: '' };
-  const periods = () => [...intervals.values()].map(timer => timer.period);
+  const periods = () => [...animationTimers.keys()].map(timer => timer.delay);
 
   api.configure({ language: 'en' });
   await api.refresh();
@@ -682,7 +691,7 @@ test('changing language remeasures the localised empty-track caption', async () 
 
   api.configure({ language: 'fr' });
   await api.refresh();
-  assert.deepEqual(periods(), [100]);
+  assert.deepEqual(periods(), [1900]);
 
   api.configure({ language: 'en' });
   await api.refresh();
@@ -690,11 +699,31 @@ test('changing language remeasures the localised empty-track caption', async () 
   api.stop();
 });
 
+async function runAnimationTimers(animationTimers, stop, setClock) {
+  const wakeups = [];
+  while (animationTimers.size) {
+    assert.equal(animationTimers.size, 1);
+    const [[timer, callback]] = animationTimers;
+    if (timer.at > stop) break;
+    animationTimers.delete(timer);
+    setClock(timer.at);
+    wakeups.push(timer.at);
+    await callback();
+  }
+  setClock(stop);
+  return wakeups;
+}
+
 test('paused captions skip both holds and resume on the next movement tick independently', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client, callbacks, intervals } = await runtime({ now: () => clock, artworkRenderer: {
-    async render(image, title, artists, options) { frames.push(options.captionLayout); return JSON.stringify(options); },
+  const { api, client, callbacks, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) {
+      const width = options.captionLayout === 'compact' ? 120 : 72;
+      const frame = { layout: options.captionLayout, at: clock, offset: scrollOffset(width, options.elapsedMs) };
+      frames.push(frame);
+      return String(frame.offset);
+    },
     async scrollingTextWidths(title, artists, options) { return options.captionLayout === 'compact' ? [120] : [72]; }
   } });
   const long = key('nowplaying', 'long'), short = key('nowplaying', 'short');
@@ -702,30 +731,58 @@ test('paused captions skip both holds and resume on the next movement tick indep
   api.visible.set(short.id, { action: short, settings: { captionLayout: 'twoLines' } });
   client.data = { ...client.data, title: 'Scrolling caption', position: 10000, duration: 120000 };
   await api.refresh();
-  frames.length = 0;
-  for (clock = 100; clock <= 1800; clock += 100) await api.animate();
-  assert.deepEqual(frames, [], 'The first held frame has already been rendered');
-  await api.animate();
-  assert.deepEqual(frames, ['compact', 'twoLines'], 'Both captions move at 1900 ms');
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(1800), [], 'No callbacks in the first hold');
+  assert.deepEqual(await advance(1900), [1900], 'Both captions move at 1900 ms');
+  await advance(3000);
+  const shorterHeld = frames.length;
+  assert.equal((await advance(4800)).length, 18);
+  assert.ok(frames.slice(shorterHeld).every(({ layout }) => layout === 'compact'));
+  assert.deepEqual(await advance(4900), [4900]);
+  assert.deepEqual(frames.slice(-2).map(frame => frame.layout), ['compact', 'twoLines']);
 
-  clock = 3000; await api.animate();
-  frames.length = 0;
-  for (clock = 3100; clock <= 4800; clock += 100) await api.animate();
-  assert.equal(frames.length, 18);
-  assert.ok(frames.every(layout => layout === 'compact'), 'Only the longer caption moves during the other key’s hold');
-  frames.length = 0;
-  await api.animate();
-  assert.deepEqual(frames, ['compact', 'twoLines'], 'The shorter caption resumes on the return leg');
-
+  await advance(6800);
   callbacks.onWillDisappear({ action: short });
-  clock = 6800; await api.animate();
-  frames.length = 0;
-  for (clock = 6900; clock <= 8600; clock += 100) await api.animate();
-  assert.deepEqual(frames, [], 'The longer caption is now in its far-end hold');
-  await api.animate();
-  assert.deepEqual(frames, ['compact']);
+  assert.deepEqual(await advance(8600), [], 'No callbacks in the remaining caption’s far-end hold');
+  assert.deepEqual(await advance(8700), [8700], 'The longer caption resumes on the return leg');
+  const expected = [];
+  for (const [layout, width, end] of [['compact', 120, 8700], ['twoLines', 72, 6800]]) {
+    let previous;
+    for (let at = 0; at <= end; at += 100) {
+      const offset = scrollOffset(width, at);
+      if (offset !== previous) expected.push({ layout, at, offset });
+      previous = offset;
+    }
+  }
+  expected.sort((left, right) => left.at - right.at);
+  assert.deepEqual(frames, expected, 'The deadlines produce the same visible frames as a 100 ms interval');
   callbacks.onWillDisappear({ action: long });
-  assert.equal(intervals.size, 0);
+  assert.equal(animationTimers.size, 0);
+  api.stop();
+});
+
+test('a preview with different caption settings schedules its own motion and stops when closed', async () => {
+  let clock = 0;
+  const { api, client, messages, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
+    async render(image, title, artists, options) {
+      return options.showText ? String(scrollOffset(72, options.elapsedMs)) : 'fixed';
+    },
+    async scrollingTextWidths(title, artists, options) { return options.showText ? [72] : []; }
+  } });
+  const action = key();
+  api.visible.set(action.id, { action, settings: { showText: false, showRemaining: false } });
+  client.data.title = 'A scrolling preview';
+  await api.refresh();
+  assert.equal(animationTimers.size, 0);
+  select(action);
+  await api.inspectorRequest({ action, payload: { type: 'preview', settings: { showText: true, showRemaining: false } } });
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(1800), []);
+  assert.deepEqual(await advance(1900), [1900]);
+  assert.deepEqual(messages.map(message => message.image), ['0', String(scrollOffset(72, 1900))]);
+  assert.deepEqual(action.images, ['fixed']);
+  select(undefined);
+  assert.equal(animationTimers.size, 0);
   api.stop();
 });
 
@@ -752,7 +809,7 @@ test('a held caption still renders its playback clock and transient feedback', a
   client.data.state = 'paused';
   await api.refresh();
   clock = 1300; await api.animate();
-  assert.equal(frames.at(-1).elapsedMs, 1300);
+  assert.equal(frames.at(-1).elapsedMs, 1200, 'A fully opaque badge needs no extra frame during the hold');
   assert.equal(frames.at(-1).playbackFeedback, 'paused');
   api.stop();
 });
@@ -760,7 +817,7 @@ test('a held caption still renders its playback clock and transient feedback', a
 test('a held caption advances clock labels at the next tick after a fractional playback second', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client } = await runtime({ now: () => clock, artworkRenderer: {
+  const { api, client, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
     async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); },
     async scrollingTextWidths() { return [120]; }
   } });
@@ -769,9 +826,10 @@ test('a held caption advances clock labels at the next tick after a fractional p
   client.data = { ...client.data, state: 'playing', title: 'Scrolling caption', duration: 120000, position: 10850 };
   await api.refresh();
   frames.length = 0;
-  clock = 100; await api.animate();
+  const advance = stop => runAnimationTimers(animationTimers, stop, at => { clock = at; });
+  assert.deepEqual(await advance(100), []);
   assert.equal(frames.length, 0, 'Subsecond movement alone does not redraw unchanged labels');
-  clock = 200; await api.animate();
+  assert.deepEqual(await advance(200), [200]);
   assert.equal(frames.length, 1);
   assert.equal(frames[0].positionMs, 11050);
   assert.equal(frames[0].remainingMs, 108950);
@@ -781,13 +839,13 @@ test('a held caption advances clock labels at the next tick after a fractional p
 test('a scrolling key does not make a timer-only key render ten times per second', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options.showText); return JSON.stringify(options); } } });
+  const { api, client, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options.showText); return JSON.stringify(options); } } });
   const scroll = key('nowplaying', 'scroll'), timer = key('nowplaying', 'timer');
   api.visible.set(scroll.id, { action: scroll, settings: { showRemaining: false } });
   api.visible.set(timer.id, { action: timer, settings: { showText: false } });
   client.data = { ...client.data, state: 'playing', title: 'An exceptionally long song title', duration: 120000, position: 0 };
   await api.refresh(); frames.length = 0;
-  assert.equal([...intervals.values()].filter(item => item.period === 100).length, 1);
+  assert.deepEqual([...animationTimers.keys()].map(timer => timer.delay), [1000]);
   const reads = client.reads;
   for (clock = 1900; clock <= 2800; clock += 100) await api.animate();
   assert.equal(frames.filter(showText => showText).length, 10);
@@ -799,9 +857,9 @@ test('a scrolling key does not make a timer-only key render ten times per second
 test('unknown, finished and stale countdowns do not keep an animation loop alive', async () => {
   let clock = 0;
   const frames = [];
-  const { api, client, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
+  const { api, client, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options); return JSON.stringify(options); } } });
   const action = key(); api.visible.set(action.id, { action, settings: { showText: false } });
-  const periods = () => [...intervals.values()].filter(timer => timer.period !== 1500).map(timer => timer.period);
+  const periods = () => [...animationTimers.keys()].map(timer => timer.delay);
   for (const data of [{ state: 'playing', duration: 0, position: 0 }, { state: 'stopped', duration: 1000, position: 0 }, { state: 'playing', duration: 1000, position: 1000 }]) {
     client.data = { ...client.data, ...data }; await api.refresh(); assert.deepEqual(periods(), []);
   }
@@ -818,7 +876,7 @@ test('a delayed snapshot lets countdowns render their final clamped value before
   for (const [duration, expected] of [[4500, 0], [5000, 0], [120000, 115000]]) {
     let clock = 0;
     const frames = [], waiting = deferred();
-    const { api, client, intervals } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options.remainingMs); return String(options.remainingMs); } } });
+    const { api, client, animationTimers } = await runtime({ now: () => clock, artworkRenderer: { async render(image, title, artists, options) { frames.push(options.remainingMs); return String(options.remainingMs); } } });
     const action = key(); api.visible.set(action.id, { action, settings: { showText: false } });
     client.data = { ...client.data, state: 'playing', duration, position: 0 };
     await api.refresh();
@@ -827,7 +885,7 @@ test('a delayed snapshot lets countdowns render their final clamped value before
     clock = 1500; const polling = api.refresh();
     for (clock = 2000; clock <= 5000; clock += 1000) await api.animate();
     assert.equal(frames.at(-1), expected, `Countdown with ${duration} ms remaining must render its final value`);
-    assert.ok(![...intervals.values()].some(timer => timer.period !== 1500));
+    assert.equal(animationTimers.size, 0);
     const count = frames.length;
     clock = 7000; await api.animate(); assert.equal(frames.length, count);
     waiting.resolve({ ...client.data, state: 'paused' }); await polling;
@@ -837,13 +895,13 @@ test('a delayed snapshot lets countdowns render their final clamped value before
 
 test('playback feedback temporarily accelerates a stationary artwork key', async () => {
   let clock = 0;
-  const { api, client, timeouts, intervals } = await runtime({ now: () => clock });
+  const { api, client, timeouts, animationTimers } = await runtime({ now: () => clock });
   const action = key(); api.visible.set(action.id, { action, settings: {} });
-  const periods = () => [...intervals.values()].filter(timer => timer.period !== 1500).map(timer => timer.period);
+  const periods = () => [...animationTimers.keys()].map(timer => timer.delay);
   client.data = { ...client.data, title: 'Hi', state: 'paused', duration: 120000, position: 0 };
   await api.refresh(); assert.deepEqual(periods(), []);
   await api.perform({ action }, ['play-pause']); client.data.state = 'playing'; await api.refresh();
-  assert.deepEqual(periods(), [100]);
+  assert.deepEqual(periods(), [900]);
   const [expiryId, expiry] = [...timeouts].find(([id]) => id.delay === 1000);
   clock = 1000; timeouts.delete(expiryId); expiry(); await flush();
   assert.deepEqual(periods(), [1000]);
@@ -853,11 +911,11 @@ test('playback feedback temporarily accelerates a stationary artwork key', async
 
 test('delayed text measurement cannot restart animation after a key disappears', async () => {
   const waiting = deferred();
-  const { api, callbacks, client, intervals } = await runtime({ artworkRenderer: { async render() { return 'cover'; }, scrollingTextWidths: () => waiting.promise } });
+  const { api, callbacks, client, animationTimers } = await runtime({ artworkRenderer: { async render() { return 'cover'; }, scrollingTextWidths: () => waiting.promise } });
   const action = key(); api.visible.set(action.id, { action, settings: {} }); client.data.title = 'Long title';
   const pending = api.refresh(); await flush(); callbacks.onWillDisappear({ action });
   waiting.resolve([120]); await pending;
-  assert.ok(![...intervals.values()].some(timer => timer.period === 100));
+  assert.equal(animationTimers.size, 0);
   assert.equal(action.images.length, 0);
   api.stop();
 });
@@ -1111,7 +1169,7 @@ test('shortcut names update only their own key without CLI calls and preserve of
 
 test('artwork preview uses cached state and settings immediately without CLI calls or mutations', async () => {
   let clock = 0;
-  const { api, client, callbacks, messages, select, intervals } = await runtime({ now: () => clock, artworkRenderer: {
+  const { api, client, callbacks, messages, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
     async render(image, title, artists, options) { return JSON.stringify({ title, ...options }); }, scrollingTextWidths: async () => []
   } });
   const action = key(); client.data = { ...client.data, title: 'Track', state: 'paused', duration: 100000, position: 20000 };
@@ -1122,34 +1180,34 @@ test('artwork preview uses cached state and settings immediately without CLI cal
   assert.equal(options.positionMs, 20000); assert.equal(options.progress, 0.2); assert.equal(options.remainingMs, undefined);
   assert.equal(options.unknown, undefined); assert.equal(client.reads, reads); assert.equal(client.calls.length, 0);
   assert.equal(action.images.length, writes); assert.equal(api.visible.get(action.id).settings.privateField, 'keep');
-  assert.equal(api.visible.get(action.id).settings.showElapsed, undefined); assert.equal(intervals.size, 0);
+  assert.equal(api.visible.get(action.id).settings.showElapsed, undefined); assert.equal(animationTimers.size, 0);
   clock = 4000; await api.animate(); assert.equal(messages.length, 1, 'A paused preview creates no independent animation loop'); api.stop();
 });
 
 test('elapsed and progress hot changes share the existing timer and preview follows pause, seek and track changes', async () => {
   let clock = 0;
-  const { api, client, callbacks, messages, select, intervals } = await runtime({ now: () => clock, artworkRenderer: {
+  const { api, client, callbacks, messages, select, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
     async render(image, title, artists, options) { return JSON.stringify({ title, ...options }); }, scrollingTextWidths: async () => []
   } });
   const action = key(), settings = { showText: false, showRemaining: false, showElapsed: true, showProgress: true };
   client.data = { ...client.data, title: 'First', state: 'playing', duration: 100000, position: 20000 };
   callbacks.onWillAppear({ action, payload: { settings: { showText: false, showRemaining: false } } }); await api.refresh(); select(action);
-  assert.equal(intervals.size, 0);
+  assert.equal(animationTimers.size, 0);
   const reads = client.reads;
   callbacks.settings({ action, payload: { settings } }); await flush();
   await api.inspectorRequest({ action, payload: { type: 'preview', requestId: 'preview', settings } });
-  assert.equal(client.reads, reads); assert.deepEqual([...intervals.values()].map(timer => timer.period), [1000]);
+  assert.equal(client.reads, reads); assert.deepEqual([...animationTimers.keys()].map(timer => timer.delay), [1000]);
   clock = 1000; await api.animate();
   assert.equal(JSON.parse(action.images.at(-1)).positionMs, 21000); assert.equal(JSON.parse(messages.at(-1).image).progress, 0.21);
   client.data = { ...client.data, state: 'paused', position: 60000 }; await api.refresh();
-  assert.equal(JSON.parse(messages.at(-1).image).positionMs, 60000); assert.equal(intervals.size, 0);
+  assert.equal(JSON.parse(messages.at(-1).image).positionMs, 60000); assert.equal(animationTimers.size, 0);
   clock = 5000; await api.animate(); assert.equal(JSON.parse(messages.at(-1).image).positionMs, 60000);
   client.data = { ...client.data, state: 'playing', position: 5000 }; await api.refresh();
   assert.equal(JSON.parse(messages.at(-1).image).progress, 0.05, 'Seeking backward replaces interpolated progress');
   client.data = { ...client.data, title: 'Second', position: 0, duration: 200000 }; await api.refresh();
   const next = JSON.parse(messages.at(-1).image); assert.equal(next.title, 'Second'); assert.equal(next.positionMs, 0); assert.equal(next.progress, 0);
   client.snapshotError = new Error('offline'); await api.refresh();
-  assert.equal(messages.at(-1).online, false); assert.equal(messages.at(-1).image, undefined); assert.equal(intervals.size, 0);
+  assert.equal(messages.at(-1).online, false); assert.equal(messages.at(-1).image, undefined); assert.equal(animationTimers.size, 0);
   client.snapshotError = undefined; await api.refresh(); assert.equal(messages.at(-1).online, true);
   assert.equal(client.calls.length, 0); api.stop();
 });
@@ -1157,7 +1215,7 @@ test('elapsed and progress hot changes share the existing timer and preview foll
 test('progress-only and elapsed-only displays render their final stale value then stop animating', async () => {
   for (const setting of ['showProgress', 'showElapsed']) {
     let clock = 0;
-    const { api, client, callbacks, intervals } = await runtime({ now: () => clock, artworkRenderer: {
+    const { api, client, callbacks, animationTimers } = await runtime({ now: () => clock, artworkRenderer: {
       async render(image, title, artists, options) { return JSON.stringify(options); }, scrollingTextWidths: async () => []
     } });
     const action = key(); client.data = { ...client.data, title: 'Track', state: 'playing', position: 20000, duration: 100000 };
@@ -1165,22 +1223,22 @@ test('progress-only and elapsed-only displays render their final stale value the
     clock = 6000; await api.animate();
     const image = JSON.parse(action.images.at(-1));
     assert.equal(image[setting === 'showElapsed' ? 'positionMs' : 'progress'], setting === 'showElapsed' ? 25000 : 0.25);
-    assert.equal(intervals.size, 0); const frames = action.images.length;
+    assert.equal(animationTimers.size, 0); const frames = action.images.length;
     clock = 9000; await api.animate(); assert.equal(action.images.length, frames); api.stop();
   }
 });
 
 test('unknown duration and stopped playback never invent progress or keep a progress loop alive', async () => {
-  const { api, client, callbacks, intervals, messages, select } = await runtime({ artworkRenderer: {
+  const { api, client, callbacks, animationTimers, messages, select } = await runtime({ artworkRenderer: {
     async render(image, title, artists, options) { return JSON.stringify(options); }, scrollingTextWidths: async () => []
   } });
   const action = key(), settings = { showText: false, showRemaining: true, showProgress: true };
   client.data = { ...client.data, title: 'Track', state: 'playing', position: 10000, duration: 0 };
   callbacks.onWillAppear({ action, payload: { settings } }); await api.refresh(); select(action);
   await api.inspectorRequest({ action, payload: { type: 'preview', requestId: 'preview', settings } });
-  assert.equal(JSON.parse(messages.at(-1).image).progress, undefined); assert.equal(intervals.size, 0);
+  assert.equal(JSON.parse(messages.at(-1).image).progress, undefined); assert.equal(animationTimers.size, 0);
   client.data = { ...client.data, state: 'stopped', title: '', duration: 100000 }; await api.refresh();
-  assert.equal(messages.at(-1).messageKey, 'previewNoPlayback'); assert.equal(JSON.parse(messages.at(-1).image).remainingMs, undefined); assert.equal(intervals.size, 0);
+  assert.equal(messages.at(-1).messageKey, 'previewNoPlayback'); assert.equal(JSON.parse(messages.at(-1).image).remainingMs, undefined); assert.equal(animationTimers.size, 0);
   api.stop();
 });
 

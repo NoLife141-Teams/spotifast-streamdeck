@@ -138,7 +138,8 @@ export function createRuntime(streamDeck, {
       if (id === 'nowplaying') {
         picture = entry.artImage ?? 'imgs/music.png';
         const clock = now();
-        const captionKey = JSON.stringify([snapshot.title, snapshot.artists, snapshot.album, snapshot.duration, snapshot.artUrl, settings.showText, settings.scrollText, settings.captionLayout]);
+        const captionTitle = snapshot.title || t('noTrack'), captionArtists = snapshot.title ? snapshot.artists : '';
+        const captionKey = JSON.stringify([captionTitle, captionArtists, snapshot.album, snapshot.duration, snapshot.artUrl, settings.showText, settings.scrollText, settings.captionLayout]);
         if (entry.captionKey !== captionKey) {
           entry.captionKey = captionKey;
           entry.captionStartedAt = clock;
@@ -149,7 +150,6 @@ export function createRuntime(streamDeck, {
         const overlays = playbackOverlays(snapshot, settings, clock - sampledAt);
         if (entry.playbackFeedback && (clock >= entry.playbackFeedback.until || entry.playbackFeedback.state !== snapshot.state || entry.playbackFeedback.track !== trackKey(snapshot))) clearPlaybackFeedback(entry);
         const playbackFeedback = entry.playbackFeedback;
-        const captionTitle = snapshot.title || t('noTrack'), captionArtists = snapshot.title ? snapshot.artists : '';
         const options = {
           showText: settings.showText !== false, scrollText: settings.scrollText !== false,
           captionLayout: settings.captionLayout === 'twoLines' ? 'twoLines' : 'compact',

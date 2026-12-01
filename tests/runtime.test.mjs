@@ -592,6 +592,27 @@ test('layout, track and visibility changes enable only necessary scrolling', asy
   api.stop();
 });
 
+test('changing language remeasures the localised empty-track caption', async () => {
+  const { api, client, intervals } = await runtime();
+  const action = key();
+  api.visible.set(action.id, { action, settings: {} });
+  client.data = { ...client.data, state: 'stopped', title: '', artists: '' };
+  const periods = () => [...intervals.values()].map(timer => timer.period);
+
+  api.configure({ language: 'en' });
+  await api.refresh();
+  assert.deepEqual(periods(), []);
+
+  api.configure({ language: 'fr' });
+  await api.refresh();
+  assert.deepEqual(periods(), [100]);
+
+  api.configure({ language: 'en' });
+  await api.refresh();
+  assert.deepEqual(periods(), []);
+  api.stop();
+});
+
 test('paused captions skip both holds and resume on the next movement tick independently', async () => {
   let clock = 0;
   const frames = [];

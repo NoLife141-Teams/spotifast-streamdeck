@@ -188,6 +188,7 @@ export function createRuntime(streamDeck, {
       (previous.feedback === signature.feedback || (previous.feedback && signature.feedback && previous.feedback.every((value, index) => value === signature.feedback[index])))) {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;
+      entry.completedRenderRevision = revision;
       return;
     }
     if (action.isKey()) {
@@ -207,6 +208,24 @@ export function createRuntime(streamDeck, {
       entry.scrollOffsets = scrollOffsets;
       entry.clockFrame = clockFrame;
       entry.signature = signature; entry.renderedTitle = title; entry.renderedState = buttonState;
+      entry.completedRenderRevision = revision;
+    }
+  }
+  function needsStatusRender(entry, previous, wasOnline) {
+    // A skipped render must never hide a reset, an unfinished write or a failed write.
+    if (!entry.signature || entry.completedRenderRevision !== entry.renderRevision || wasOnline !== online) return true;
+    if (!online) return false;
+    switch (suffix(entry.action)) {
+      // Media views also depend on artwork, transient feedback and time.
+      case 'nowplaying': case 'volume': case 'multimedia': return true;
+      case 'playpause': return (previous.state === 'playing') !== (state.state === 'playing');
+      case 'shuffle': return Boolean(previous.shuffle) !== Boolean(state.shuffle);
+      case 'repeat': return (previous.repeat === 'off') !== (state.repeat === 'off') ||
+        (previous.repeat === 'track') !== (state.repeat === 'track');
+      case 'like': return (previous.saved === 'yes') !== (state.saved === 'yes');
+      case 'volumeup': case 'volumedown': case 'mute': return previous.volume !== state.volume;
+      case 'device': return previous.device !== state.device;
+      default: return false;
     }
   }
   async function renderEntries(entries, image, url) {
@@ -319,6 +338,7 @@ export function createRuntime(streamDeck, {
         refreshAgain = false;
         const config = configuration;
         const retry = retryRevision;
+        const previous = state, wasOnline = online;
         try {
           const next = await client.snapshot();
           if (!started || !visible.size) break;
@@ -340,7 +360,9 @@ export function createRuntime(streamDeck, {
           if (message !== lastError) streamDeck.logger.warn(t('unavailable'));
           lastError = message;
         }
-        await renderEntries([...visible.values()]);
+        const entries = [...visible.values()].filter(entry => needsStatusRender(entry, previous, wasOnline));
+        if (entries.length) await renderEntries(entries);
+        else await renderPreview();
         updateAnimationTimer();
         requestArtwork();
       } while (refreshAgain && started && visible.size);

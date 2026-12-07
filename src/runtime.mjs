@@ -1,6 +1,6 @@
 import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
-import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset } from './artwork.mjs';
+import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset, transportArtwork } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
@@ -182,14 +182,21 @@ export function createRuntime(streamDeck, {
     const revision = entry.renderRevision = (entry.renderRevision || 0) + 1;
     const current = () => started && visible.get(entry.action.id) === entry && revision === entry.renderRevision && snapshot === state && connected === online && config === configuration;
     const { action, settings } = entry;
-    const artUrl = artworkUrl(entry);
-    if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
-    if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
+    const artUrl = artworkUrl(entry);
+    if (entry.artUrl !== artUrl) {
+      entry.artUrl = artUrl;
+      entry.artImage = entry.transportImage = entry.artSampledAt = undefined;
+    }
+    if (image && imageUrl === artUrl) {
+      if (entry.transportArtworkEnabled && entry.artImage !== image) entry.transportImage = transportArtwork(image, id);
+      entry.artImage = image;
+      entry.artSampledAt = now();
+    }
     let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame, artworkFrame;
     if (entry.transportArtworkEnabled) entry.managesTransportImage = true;
     if (entry.managesTransportImage) {
-      picture = entry.artImage ?? `imgs/${id}.png`;
+      picture = entry.transportImage ?? `imgs/${id}.png`;
     }
     if (!connected) {
       clearPlaybackFeedback(entry);

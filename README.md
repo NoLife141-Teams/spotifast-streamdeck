@@ -32,6 +32,8 @@ Dans les réglages d’une touche **Suivant**, cochez **Afficher la pochette du 
 
 La touche **Précédent** a sa propre option, **Afficher la pochette du morceau précédent**, également désactivée par défaut. La pochette provient des morceaux observés par le plugin sur l’appareil de lecture actuel. Avant le premier changement de morceau détecté ou après un changement d’appareil, la touche affiche sa flèche.
 
+Chaque touche garde sa flèche directionnelle en blanc par-dessus la pochette.
+
 ### Tester le Stream Deck + sans matériel
 
 `npm run simulator` ouvre un serveur local sur **http://127.0.0.1:4319** avec
@@ -96,6 +98,8 @@ Status reads wait 1.5 seconds after the previous read completes, without catch-u
 In a **Next** key’s settings, enable **Show the next track’s artwork** to use Spotifast’s saved queue. This is off by default. The key shows its arrow while the queue updates and when artwork is unavailable. If the saved queue is empty, open the **Queue** panel in Spotifast.
 
 The **Previous** key has its own **Show the previous track’s artwork** option, also off by default. The cover comes from songs the plugin has observed on the current playback device. Before the first detected track change or after switching devices, the key shows its arrow.
+
+Each key keeps its white direction arrow over the artwork.
 
 ### Test Stream Deck + without hardware
 

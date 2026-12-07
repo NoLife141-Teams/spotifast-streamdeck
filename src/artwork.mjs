@@ -167,6 +167,19 @@ function prepareRemaining(remaining, font) {
 function drawTimer(id, time, baseline, center) {
   return '<g id="' + id + '"><g stroke="#000" stroke-width="1.2" stroke-linejoin="round">' + drawLine(time, baseline, '#000', 0, center) + '</g>' + drawLine(time, baseline, '#fff', 0, center) + '</g>';
 }
+const isCoverImage = cover => /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(cover || '');
+const coverLayer = cover => '<image x="0" y="0" width="72" height="72" preserveAspectRatio="xMidYMid slice" xlink:href="' + cover + '"/>';
+const svgKey = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="144" viewBox="0 0 72 72">';
+const svgData = svg => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+
+export function transportArtwork(cover, direction) {
+  if (!isCoverImage(cover)) return;
+  const mirror = direction === 'previous' ? ' transform="translate(72 0) scale(-1 1)"' : '';
+  const arrow = 'M21 22L42 36L21 50Z M46 22H51V50H46Z';
+  return svgData(svgKey + coverLayer(cover) + '<g' + mirror + '><path d="' + arrow +
+    '" fill="none" stroke="#111" stroke-width="2.8" stroke-linejoin="round"/><path d="' + arrow + '" fill="#fff"/></g></svg>');
+}
+
 function renderCaption(cover, layout, fonts, { elapsedMs = 0, remainingMs, positionMs, progress, playbackFeedback, feedbackOpacity = 1 } = {}, prepared = {}) {
   const feedback = ['playing', 'paused'].includes(playbackFeedback);
   const opacity = Math.round(Math.max(0, Math.min(1, Number.isFinite(feedbackOpacity) ? feedbackOpacity : 1)) * 100) / 100;
@@ -175,13 +188,12 @@ function renderCaption(cover, layout, fonts, { elapsedMs = 0, remainingMs, posit
   const time = prepared.time ?? prepareRemaining(remaining, fonts.bold);
   const positionTime = position ? prepared.positionTime ?? prepareRemaining(position, fonts.bold) : undefined;
   const timerBaseline = width === undefined ? 12 : 15;
-  const image = (prepared.validCover ?? /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(cover || '')) ?
-    '<image x="0" y="0" width="72" height="72" preserveAspectRatio="xMidYMid slice" xlink:href="' + cover + '"/>' : '';
+  const image = (prepared.validCover ?? isCoverImage(cover)) ? coverLayer(cover) : '';
   const textTop = layout.compact ? 56 : 48;
   const caption = !layout.showText ? '' : layout.compact ? drawLine(layout.combined, 66, '#fff', scrollOffset(layout.combined.width, elapsedMs)) :
     '<g clip-path="url(#track)">' + drawLine(layout.track, 58, '#fff', scrollOffset(layout.track.width, elapsedMs)) +
     '</g><g clip-path="url(#artist)">' + drawLine(layout.artist, 69, '#dedede', scrollOffset(layout.artist.width, elapsedMs)) + '</g>';
-  return '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="144" viewBox="0 0 72 72">' +
+  return svgKey +
     '<title>' + xml(layout.title) + '</title><desc>' + xml(layout.artists) + '</desc>' +
     '<defs><linearGradient id="captionShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset=".5" stop-color="#000" stop-opacity=".5"/><stop offset="1" stop-color="#000" stop-opacity=".88"/></linearGradient>' +
     '<clipPath id="caption"><rect x="6" y="' + textTop + '" width="60" height="' + (72 - textTop) + '"/></clipPath><clipPath id="track"><rect x="6" y="48" width="60" height="13"/></clipPath><clipPath id="artist"><rect x="6" y="60" width="60" height="12"/></clipPath></defs>' +
@@ -237,7 +249,7 @@ export class ArtworkRenderer {
     const { fonts, layoutKey, layout } = await this.layoutFor(title, artists, options);
     let preparedCover = this.covers.get(cover);
     if (!preparedCover) {
-      preparedCover = { id: ++this.nextCoverId, validCover: /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(cover || '') };
+      preparedCover = { id: ++this.nextCoverId, validCover: isCoverImage(cover) };
       this.covers.set(cover, preparedCover);
       while (this.covers.size > 8) this.covers.delete(this.covers.keys().next().value);
     }
@@ -255,7 +267,7 @@ export class ArtworkRenderer {
     };
     const time = counterFor(remaining), positionTime = position ? counterFor(position) : undefined;
     const svg = renderCaption(cover, layout, fonts, options, { ...preparedCover, time, positionTime });
-    const image = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+    const image = svgData(svg);
     this.cache.set(key, image);
     while (this.cache.size > 8) this.cache.delete(this.cache.keys().next().value);
     return image;

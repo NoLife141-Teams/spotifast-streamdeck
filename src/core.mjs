@@ -6,6 +6,7 @@ import {access} from 'node:fs/promises';
 import path from 'node:path';
 import { compactArtwork } from './compact-artwork.mjs';
 import { createLocalSnapshotReader } from './local-snapshot.mjs';
+import { createSavedQueueReader } from './saved-queue.mjs';
 
 class LocalizedError extends Error {
   constructor(messageKey) { super(translations.createTranslator('en')(messageKey)); this.messageKey = messageKey; }
@@ -179,6 +180,7 @@ var Spotifast = class {
   cachedPath;
   configuration = 0;
   #readLocalSnapshot = createLocalSnapshotReader();
+  #readSavedQueue = createSavedQueueReader();
   #rawStatusPromises = new WeakMap();
   trackRevision = 0;
   constructor({ queue = new CommandQueue(), executeFile = execute, spawnFile = spawn, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -195,6 +197,7 @@ var Spotifast = class {
     this.customPath = next;
     this.cachedPath = void 0;
     this.#readLocalSnapshot = createLocalSnapshotReader();
+    this.#readSavedQueue = createSavedQueueReader();
     this.configuration++;
   }
   async executable() {
@@ -363,7 +366,7 @@ var Spotifast = class {
       return (await this.executeFile(exe, target, { ...options, timeout: 5000 })).stdout;
     }, { priority: 20, ordered: true, maxWait: 2500 });
   }
-  async snapshot() {
+  async snapshot({ includeNextArtwork = false } = {}) {
     const commandRevision = this.trackRevision;
     const result = await this.#run(['now-playing', '--raw'], { rawStatus: true });
     if (!result.parsed) {
@@ -377,7 +380,12 @@ var Spotifast = class {
         throw error;
       }
     }
-    return { ...result.parsed, commandRevision };
+    const playback = { ...result.parsed, commandRevision };
+    if (includeNextArtwork && playback.title && playback.state !== 'stopped' && this.cachedPath) {
+      const urls = await this.#readSavedQueue(this.cachedPath, playback);
+      playback.nextArtworkUrl = urls?.find(isArtworkUrl);
+    }
+    return playback;
   }
   open({ ordered = false } = {}) {
     return this.queue.run(async () => {
@@ -443,9 +451,9 @@ var ArtworkCache = class {
     this.pending.set(url2, task);
     return task;
   }
-  cancelExcept(url) {
+  cancelExcept(...urls) {
     for (const [pendingUrl, controller] of this.controllers) {
-      if (pendingUrl === url) continue;
+      if (urls.includes(pendingUrl)) continue;
       controller.abort();
       this.controllers.delete(pendingUrl);
       this.pending.delete(pendingUrl);

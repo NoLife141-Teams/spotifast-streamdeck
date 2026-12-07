@@ -18,7 +18,8 @@ export async function createSimulator({ port = 4319 } = {}) {
   const layout = JSON.parse(await readFile(path.join(root, 'streamdeck/multimedia.json'), 'utf8'));
   const state = { ready: false, error: '', layout, player: {}, trace: [],
     dials: ['multimedia', 'volume', 'multimedia', 'volume'].map((action, index) => ({ id: 'dial-' + index, action, settings: { step: 5 }, feedback: {}, alerts: 0 })),
-    keys: keyActions.map((action, index) => ({ id: 'key-' + index, action, icon: keyIcons[index], state: 0, title: '', alerts: 0 })) };
+    keys: keyActions.map((action, index) => ({ id: 'key-' + index, action, icon: keyIcons[index],
+      settings: action === 'next' ? { showNextArtwork: true } : {}, state: 0, title: '', alerts: 0 })) };
   const listeners = new Set(), pending = new Map();
   let socket, child, server, closed = false, sequence = 0, logs = '';
   const publish = () => { for (const listener of listeners) listener.write('data: ' + JSON.stringify(state) + '\n\n'); };

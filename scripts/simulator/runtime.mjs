@@ -9,7 +9,10 @@ const emit = value => { if (process.connected) process.send(value); };
 const publish = () => emit({ player: { ...player.snapshot(), online: player.online, scenario: player.scenarioName } });
 const client = {
   configure() {},
-  async snapshot() { if (!player.online) throw new Error('Simulated offline scenario'); return player.snapshot(); },
+  async snapshot({ includeNextArtwork } = {}) {
+    if (!player.online) throw new Error('Simulated offline scenario');
+    return { ...player.snapshot(), nextArtworkUrl: includeNextArtwork ? player.nextArtworkUrl() : undefined };
+  },
   async run(args) { player.run(args); emit({ command: args }); publish(); },
   async open() { player.open(); emit({ command: ['open'] }); publish(); }
 };

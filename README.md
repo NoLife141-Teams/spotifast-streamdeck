@@ -28,6 +28,8 @@ Les multi-actions peuvent définir explicitement Lecture/Pause avec la touche ic
 
 Les lectures de statut sont espacées de 1,5 seconde après la fin de la lecture précédente, sans rattrapage si Spotifast ralentit. Après un échec, le plugin attend 3, 6, 15 puis 30 secondes entre les tentatives. Une commande, un changement de configuration ou un réveil relance la vérification sans attendre ce délai; après une commande réussie, le statut est vérifié après 250 ms. Les lectures CLI ont un délai d’exécution d’une seconde, les commandes d’écriture gardent cinq secondes et restent sérialisées. Aucune lecture automatique n’est lancée sans touche Spotifast visible.
 
+Dans les réglages d’une touche **Suivant**, cochez **Afficher la pochette du morceau suivant** pour utiliser la file sauvegardée par Spotifast. Cette option est désactivée par défaut. La flèche s’affiche pendant l’actualisation de la file et quand aucune pochette n’est disponible. Si la file est vide, ouvrez le panneau **File d’attente** dans Spotifast.
+
 ### Tester le Stream Deck + sans matériel
 
 `npm run simulator` ouvre un serveur local sur **http://127.0.0.1:4319** avec
@@ -88,6 +90,8 @@ Automatic detection supports the standard Windows installation. You can set a cu
 Multi Actions can explicitly set Play/Pause with either the icon key or the artwork key, Shuffle on/off, and Repeat off/context. Repeating a Play or Pause Multi Action keeps the requested state. On a regular key, both Play/Pause actions still toggle playback. Favorite remains available as a key but is excluded from Multi Actions. Pending commands are bounded and nearby rotations in the same direction are combined.
 
 Status reads wait 1.5 seconds after the previous read completes, without catch-up polling when Spotifast slows down. After failures, retries wait 3, 6, 15 and then 30 seconds. A command, configuration change or wake-up requests a fresh check without waiting for that delay; successful commands refresh status after 250 ms. Status CLI processes have a one-second execution timeout; writes retain five seconds and remain serialized. No automatic status reads run without a visible Spotifast action.
+
+In a **Next** key’s settings, enable **Show the next track’s artwork** to use Spotifast’s saved queue. This is off by default. The key shows its arrow while the queue updates and when artwork is unavailable. If the saved queue is empty, open the **Queue** panel in Spotifast.
 
 ### Test Stream Deck + without hardware
 

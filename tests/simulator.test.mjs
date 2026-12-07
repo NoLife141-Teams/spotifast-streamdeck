@@ -19,7 +19,7 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   // Metadata is rendered before the separate artwork request completes.
   // Wait for the actual cover before inspecting the initial feedback snapshot.
   const initial = await waitFor(state => state.dials.every(entry => entry.feedback.track || entry.feedback.title) &&
-    /^data:image\/png;base64,/.test(state.dials[0].feedback.artwork ?? ''));
+    /^data:image\/png;base64,/.test(state.dials[0].feedback.artwork ?? '') && /^data:image\/png;base64,/.test(state.keys[2].image ?? ''));
   assert.equal((await fetch(simulator.url)).status, 200);
   assert.equal((await fetch(simulator.url + '/imgs/music.png')).status, 200);
   assert.equal((await fetch(simulator.url + '/package.json')).status, 404);
@@ -28,6 +28,12 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   assert.equal(initial.dials[0].feedback.track, 'Été à Montréal');
   assert.equal(initial.dials[1].feedback.value, '50%');
   assert.match(initial.dials[0].feedback.artwork, /^data:image\/png;base64,/);
+  assert.notEqual(initial.keys[2].image, initial.dials[0].feedback.artwork);
+
+  await post('key', { index: 2 });
+  await waitFor(state => state.player.title === 'Midnight Drive' && state.keys[2].image.startsWith('data:') && state.keys[2].image !== initial.keys[2].image);
+  await post('scenario', { scenario: 'reset' });
+  await waitFor(state => state.player.title === 'Été à Montréal');
 
   assert.equal((await post('event', { index: 0, type: 'rotate', ticks: 2 })).status, 200);
   await waitFor(state => state.trace.filter(row => row.event === 'Commande' && row.detail === 'next').length === 2);
@@ -61,7 +67,7 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   assert.equal((await post('scenario', { scenario: 'unknown' })).status, 200);
   await waitFor(state => state.dials[0].feedback.duration === '--:--');
   await post('scenario', { scenario: 'offline' });
-  await waitFor(state => state.dials[0].feedback.track === 'Hors ligne');
+  await waitFor(state => state.dials[0].feedback.track === 'Hors ligne' && state.keys[2].image === 'imgs/next.png');
   await post('event', { index: 1, type: 'rotate', ticks: 1 });
   await waitFor(state => state.dials[1].alerts > 0);
   assert.equal((await read()).player.online, false);

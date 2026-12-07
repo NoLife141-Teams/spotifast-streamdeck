@@ -24,6 +24,12 @@ export function createRuntime(streamDeck, {
   let resolveConfigured;
   const ready = new Promise(resolve => { resolveConfigured = resolve; });
   const suffix = action => action.manifestId.slice(UUID.length + 1);
+  const wantsNextArtwork = entry => entry.nextArtworkEnabled === true;
+  function artworkUrl(entry) {
+    if (!online) return;
+    if (wantsNextArtwork(entry)) return state.nextArtworkUrl;
+    if (['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) return state.artUrl;
+  }
   const report = error => streamDeck.logger.error(error);
   const userError = error => error.messageKey || (error.killed ? 'commandTimeout' : 'commandFailed');
   const statusPayload = (connected, messageKey, title, activeDevice) => ({
@@ -148,11 +154,15 @@ export function createRuntime(streamDeck, {
     const revision = entry.renderRevision = (entry.renderRevision || 0) + 1;
     const current = () => started && visible.get(entry.action.id) === entry && revision === entry.renderRevision && snapshot === state && connected === online && config === configuration;
     const { action, settings } = entry;
-    const artUrl = connected ? snapshot.artUrl : '';
+    const artUrl = artworkUrl(entry);
     if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
     if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
     let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame, artworkFrame;
+    if (wantsNextArtwork(entry)) entry.showedNextArtwork = true;
+    if (id === 'next' && entry.showedNextArtwork) {
+      picture = entry.artImage ?? 'imgs/next.png';
+    }
     if (!connected) {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
@@ -276,6 +286,7 @@ export function createRuntime(streamDeck, {
     if (!online) return false;
     switch (suffix(entry.action)) {
       case 'nowplaying': return needsArtworkStatusRender(entry);
+      case 'next': return wantsNextArtwork(entry) && entry.artUrl !== artworkUrl(entry);
       case 'volume': case 'multimedia': return true;
       case 'playpause': return (previous.state === 'playing') !== (state.state === 'playing');
       case 'shuffle': return Boolean(previous.shuffle) !== Boolean(state.shuffle);
@@ -379,29 +390,37 @@ export function createRuntime(streamDeck, {
     }
   }
   function requestArtwork() {
-    const url = started && online && [...visible.values()].some(entry => ['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) ? state?.artUrl : undefined;
-    if (artwork.cancelExcept) {
-      artwork.cancelExcept(url);
-      for (const pendingUrl of artworkRequests.keys()) if (pendingUrl !== url) artworkRequests.delete(pendingUrl);
+    const entriesByUrl = new Map();
+    if (started && online) for (const entry of visible.values()) {
+      const url = artworkUrl(entry);
+      if (!url) continue;
+      if (!entriesByUrl.has(url)) entriesByUrl.set(url, []);
+      entriesByUrl.get(url).push(entry);
     }
-    const needsArtwork = entry => ['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action)) &&
-      (entry.artUrl !== url || !entry.artImage || (artwork.isFresh ? !artwork.isFresh(url, entry.artImage) : now() - entry.artSampledAt >= 36e5));
-    if (!url || artworkRequests.has(url) || artworkRequests.size >= 4 || ![...visible.values()].some(needsArtwork)) return;
-    const task = Promise.resolve().then(() => {
-      if (!started || !online || state?.artUrl !== url || artworkRequests.get(url) !== task) return;
-      return artwork.get(url);
-    }).then(async image => {
-      if (!image || !started || !online || state?.artUrl !== url || artworkRequests.get(url) !== task) return;
-      const changed = [];
-      for (const entry of visible.values()) {
-        if (!['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) continue;
-        if (entry.artUrl !== url || entry.artImage !== image) changed.push(entry);
-        else entry.artSampledAt = now();
-      }
-      await renderEntries(changed, image, url);
-      updateAnimationTimer();
-    }).catch(report).finally(() => { if (artworkRequests.get(url) === task) artworkRequests.delete(url); });
-    artworkRequests.set(url, task);
+    if (artwork.cancelExcept) {
+      artwork.cancelExcept(...entriesByUrl.keys());
+      for (const pendingUrl of artworkRequests.keys()) if (!entriesByUrl.has(pendingUrl)) artworkRequests.delete(pendingUrl);
+    }
+    for (const [url, entries] of entriesByUrl) {
+      const needsArtwork = entry => entry.artUrl !== url || !entry.artImage ||
+        (artwork.isFresh ? !artwork.isFresh(url, entry.artImage) : now() - entry.artSampledAt >= 36e5);
+      if (artworkRequests.has(url) || artworkRequests.size >= 4 || !entries.some(needsArtwork)) continue;
+      const currentRequest = () => started && online && artworkRequests.get(url) === task;
+      const task = Promise.resolve().then(() => {
+        if (currentRequest()) return artwork.get(url);
+      }).then(async image => {
+        if (!image || !currentRequest()) return;
+        const changed = [];
+        for (const entry of visible.values()) {
+          if (artworkUrl(entry) !== url) continue;
+          if (entry.artUrl !== url || entry.artImage !== image) changed.push(entry);
+          else entry.artSampledAt = now();
+        }
+        await renderEntries(changed, image, url, state.artUrl === url);
+        updateAnimationTimer();
+      }).catch(report).finally(() => { if (artworkRequests.get(url) === task) artworkRequests.delete(url); });
+      artworkRequests.set(url, task);
+    }
   }
   function resetPolling() {
     timers.clearTimeout(refreshTimer);
@@ -429,7 +448,8 @@ export function createRuntime(streamDeck, {
         const previous = state, wasOnline = online;
         readingStatus = true;
         try {
-          const next = await client.snapshot();
+          const includeNextArtwork = [...visible.values()].some(wantsNextArtwork);
+          const next = await client.snapshot({ includeNextArtwork });
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
@@ -652,7 +672,9 @@ export function createRuntime(streamDeck, {
     if (!streamDeck.ui.action) { uiSession++; uiRevisions.clear(); preview = undefined; updateAnimationTimer(); }
   });
   streamDeck.actions.onWillAppear(event => {
-    visible.set(event.action.id, { action: event.action, settings: event.payload.settings ?? {} });
+    const settings = event.payload.settings ?? {};
+    const nextArtworkEnabled = suffix(event.action) === 'next' && settings.showNextArtwork === true;
+    visible.set(event.action.id, { action: event.action, settings, nextArtworkEnabled });
     // A pending read will include this entry when it selects what to render.
     if (!readingStatus) refresh().catch(report);
   });
@@ -668,12 +690,20 @@ export function createRuntime(streamDeck, {
     const entry = visible.get(event.action.id);
     if (!entry) return;
     const next = event.payload.settings ?? {};
+    const nextArtworkEnabled = suffix(entry.action) === 'next' && next.showNextArtwork === true;
+    const nextArtworkChanged = wantsNextArtwork(entry) !== nextArtworkEnabled;
     const visual = settings => Object.values(artworkSettings(settings));
     const changed = (suffix(entry.action) === 'nowplaying' && visual(entry.settings).some((value, index) => value !== visual(next)[index])) ||
       (suffix(entry.action) === 'setvolume' && absoluteVolume(entry.settings) !== absoluteVolume(next)) ||
       (['seekback', 'seekforward'].includes(suffix(entry.action)) && seekSeconds(entry.settings) !== seekSeconds(next)) ||
       (suffix(entry.action) === 'playlist' && spotifyLinks.shortcutName(entry.settings.displayName) !== spotifyLinks.shortcutName(next.displayName));
     entry.settings = next;
+    entry.nextArtworkEnabled = nextArtworkEnabled;
+    if (nextArtworkChanged) {
+      invalidate(entry);
+      refresh().catch(report);
+      return;
+    }
     if (!changed) return;
     invalidate(entry);
     updateAnimationTimer();

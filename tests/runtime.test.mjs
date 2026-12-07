@@ -50,6 +50,35 @@ async function runtime(options = {}) {
   return { api, client, sdk, callbacks, messages, warnings, errors, select, timeouts, animationTimers };
 }
 
+test('opted-in Next keys show the saved queue cover and restore the arrow while it updates or when disabled', async () => {
+  const requests = [];
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { requests.push(url); return url; } } });
+  const regular = key('next', 'regular'), next = key('next', 'artwork'), current = key();
+  client.data.title = 'Current';
+  client.data.artUrl = 'https://i.scdn.co/current';
+  client.data.nextArtworkUrl = 'https://i.scdn.co/next';
+  callbacks.onWillAppear({ action: regular, payload: {} });
+  callbacks.onWillAppear({ action: next, payload: { settings: { showNextArtwork: true } } });
+  callbacks.onWillAppear({ action: current, payload: {} });
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), client.data.nextArtworkUrl);
+  assert.match(current.images.at(-1), /https:\/\/i\.scdn\.co\/current/);
+  assert.ok(!regular.images.includes(client.data.nextArtworkUrl));
+  assert.deepEqual(new Set(requests), new Set([client.data.artUrl, client.data.nextArtworkUrl]));
+
+  client.data.title = 'Next';
+  client.data.nextArtworkUrl = undefined;
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), 'imgs/next.png');
+  client.data.nextArtworkUrl = 'https://i.scdn.co/new-next';
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), client.data.nextArtworkUrl);
+  callbacks.settings({ action: next, payload: { settings: { showNextArtwork: false } } });
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), 'imgs/next.png');
+  api.stop();
+});
+
 test('warm artwork refreshes skip the renderer and only a new key receives the cached cover', async () => {
   let requests = 0;
   const frames = [];

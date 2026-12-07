@@ -4,7 +4,8 @@ let translate = SpotifastI18n.createTranslator('en');
 let status = { key: 'checking' }, diagnosticRequestId, diagnosticReport, previewRequestId, previewStatusKey = 'previewWaiting';
 let devices = [], devicesReady = false, devicesPending = false, devicesRequestId, devicesMessage = 'deviceChoose';
 const element = id => document.getElementById(id);
-const checkboxes = ['showText', 'scrollText', 'showRemaining', 'showElapsed', 'showProgress'];
+const optInCheckboxes = ['showElapsed', 'showProgress', 'showNextArtwork'];
+const checkboxes = ['showText', 'scrollText', 'showRemaining', ...optInCheckboxes];
 const connected = () => !socketFailed && socket?.readyState === WebSocket.OPEN;
 function send(event, payload) {
   if (!connected()) return false;
@@ -114,7 +115,7 @@ function normalizeSeekSeconds(value) {
 }
 function normalizeCaptionLayout(value) { return value === 'twoLines' ? 'twoLines' : 'compact'; }
 function renderLocalSettings() {
-  for (const [id, value] of Object.entries({ uri: settings.uri ?? '', displayName: SpotifastSpotify.shortcutName(settings.displayName), seekSeconds: normalizeSeekSeconds(settings.seekSeconds), volumePercent: normalizeAbsoluteVolume(settings.volumePercent), step: normalizeStep(settings.step ?? 5), captionLayout: normalizeCaptionLayout(settings.captionLayout), ...Object.fromEntries(checkboxes.map(id => [id, ['showElapsed', 'showProgress'].includes(id) ? settings[id] === true : settings[id] !== false])) })) {
+  for (const [id, value] of Object.entries({ uri: settings.uri ?? '', displayName: SpotifastSpotify.shortcutName(settings.displayName), seekSeconds: normalizeSeekSeconds(settings.seekSeconds), volumePercent: normalizeAbsoluteVolume(settings.volumePercent), step: normalizeStep(settings.step ?? 5), captionLayout: normalizeCaptionLayout(settings.captionLayout), ...Object.fromEntries(checkboxes.map(id => [id, optInCheckboxes.includes(id) ? settings[id] === true : settings[id] !== false])) })) {
     const input = element(id);
     if (document.activeElement === input) continue;
     if (checkboxes.includes(id)) input.checked = value;
@@ -149,6 +150,7 @@ window.connectElgatoStreamDeckSocket = (port, propertyInspectorUUID, registerEve
   element('volume').hidden = !['volumeup', 'volumedown', 'volume'].includes(id);
   element('multimedia').hidden = id !== 'multimedia';
   element('text').hidden = id !== 'nowplaying';
+  element('nextArtwork').hidden = id !== 'next';
   element('absoluteVolume').hidden = id !== 'setvolume';
   element('seek').hidden = !['seekback', 'seekforward'].includes(id);
   element('devices').hidden = id !== 'device';

@@ -261,6 +261,17 @@ test('all five supported link types have accurate English and French feedback', 
   }
 });
 
+test('the Next key stores its artwork option independently and defaults to the arrow', () => {
+  const { element, sent } = inspector({ action: 'next' });
+  assert.equal(element('nextArtwork').hidden, false);
+  assert.equal(element('showNextArtwork').checked, false);
+  element('showNextArtwork').checked = true;
+  element('showNextArtwork').onchange();
+  assert.equal(sent('setSettings').at(-1).payload.showNextArtwork, true);
+  assert.equal(sent('setSettings').at(-1).payload.preserved, 'keep');
+  assert.equal(inspector({ action: 'previous' }).element('nextArtwork').hidden, true);
+});
+
 test('elapsed/progress default off and preview requests preserve existing fields without playback commands', () => {
   const { element, sent, receive } = inspector({ action: 'nowplaying' });
   assert.equal(element('showElapsed').checked, false); assert.equal(element('showProgress').checked, false); assert.equal(element('showRemaining').checked, true);

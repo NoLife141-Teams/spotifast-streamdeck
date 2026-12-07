@@ -31,7 +31,11 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   assert.notEqual(initial.keys[2].image, initial.dials[0].feedback.artwork);
 
   await post('key', { index: 2 });
-  await waitFor(state => state.player.title === 'Midnight Drive' && state.keys[2].image.startsWith('data:') && state.keys[2].image !== initial.keys[2].image);
+  const both = await waitFor(state => state.player.title === 'Midnight Drive' && state.keys[1].image === initial.dials[0].feedback.artwork &&
+    state.keys[2].image?.startsWith('data:') && state.keys[2].image !== initial.keys[2].image);
+  assert.notEqual(both.keys[1].image, both.keys[2].image);
+  await post('key', { index: 1 });
+  await waitFor(state => state.player.title === 'Été à Montréal' && state.keys[1].image === 'imgs/previous.png' && state.keys[2].image === initial.keys[2].image);
   await post('scenario', { scenario: 'reset' });
   await waitFor(state => state.player.title === 'Été à Montréal');
 
@@ -67,7 +71,7 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   assert.equal((await post('scenario', { scenario: 'unknown' })).status, 200);
   await waitFor(state => state.dials[0].feedback.duration === '--:--');
   await post('scenario', { scenario: 'offline' });
-  await waitFor(state => state.dials[0].feedback.track === 'Hors ligne' && state.keys[2].image === 'imgs/next.png');
+  await waitFor(state => state.dials[0].feedback.track === 'Hors ligne' && state.keys[1].image === 'imgs/previous.png' && state.keys[2].image === 'imgs/next.png');
   await post('event', { index: 1, type: 'rotate', ticks: 1 });
   await waitFor(state => state.dials[1].alerts > 0);
   assert.equal((await read()).player.online, false);

@@ -272,6 +272,17 @@ test('the Next key stores its artwork option independently and defaults to the a
   assert.equal(inspector({ action: 'previous' }).element('nextArtwork').hidden, true);
 });
 
+test('the Previous key stores its own opt-in artwork setting', () => {
+  const { element, sent } = inspector({ action: 'previous', settings: { showNextArtwork: true } });
+  assert.equal(element('previousArtwork').hidden, false);
+  assert.equal(element('nextArtwork').hidden, true);
+  assert.equal(element('showPreviousArtwork').checked, false);
+  element('showPreviousArtwork').checked = true; element('showPreviousArtwork').onchange();
+  assert.equal(sent('setSettings').at(-1).payload.showPreviousArtwork, true);
+  assert.equal(sent('setSettings').at(-1).payload.showNextArtwork, true);
+  assert.equal(inspector({ action: 'next' }).element('previousArtwork').hidden, true);
+});
+
 test('elapsed/progress default off and preview requests preserve existing fields without playback commands', () => {
   const { element, sent, receive } = inspector({ action: 'nowplaying' });
   assert.equal(element('showElapsed').checked, false); assert.equal(element('showProgress').checked, false); assert.equal(element('showRemaining').checked, true);

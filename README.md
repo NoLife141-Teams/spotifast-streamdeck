@@ -30,6 +30,8 @@ Les lectures de statut sont espacées de 1,5 seconde après la fin de la lecture
 
 Dans les réglages d’une touche **Suivant**, cochez **Afficher la pochette du morceau suivant** pour utiliser la file sauvegardée par Spotifast. Cette option est désactivée par défaut. La flèche s’affiche pendant l’actualisation de la file et quand aucune pochette n’est disponible. Si la file est vide, ouvrez le panneau **File d’attente** dans Spotifast.
 
+La touche **Précédent** a sa propre option, **Afficher la pochette du morceau précédent**, également désactivée par défaut. La pochette provient des morceaux observés par le plugin sur l’appareil de lecture actuel. Avant le premier changement de morceau détecté ou après un changement d’appareil, la touche affiche sa flèche.
+
 ### Tester le Stream Deck + sans matériel
 
 `npm run simulator` ouvre un serveur local sur **http://127.0.0.1:4319** avec
@@ -92,6 +94,8 @@ Multi Actions can explicitly set Play/Pause with either the icon key or the artw
 Status reads wait 1.5 seconds after the previous read completes, without catch-up polling when Spotifast slows down. After failures, retries wait 3, 6, 15 and then 30 seconds. A command, configuration change or wake-up requests a fresh check without waiting for that delay; successful commands refresh status after 250 ms. Status CLI processes have a one-second execution timeout; writes retain five seconds and remain serialized. No automatic status reads run without a visible Spotifast action.
 
 In a **Next** key’s settings, enable **Show the next track’s artwork** to use Spotifast’s saved queue. This is off by default. The key shows its arrow while the queue updates and when artwork is unavailable. If the saved queue is empty, open the **Queue** panel in Spotifast.
+
+The **Previous** key has its own **Show the previous track’s artwork** option, also off by default. The cover comes from songs the plugin has observed on the current playback device. Before the first detected track change or after switching devices, the key shows its arrow.
 
 ### Test Stream Deck + without hardware
 

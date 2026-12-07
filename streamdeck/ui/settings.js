@@ -4,7 +4,7 @@ let translate = SpotifastI18n.createTranslator('en');
 let status = { key: 'checking' }, diagnosticRequestId, diagnosticReport, previewRequestId, previewStatusKey = 'previewWaiting';
 let devices = [], devicesReady = false, devicesPending = false, devicesRequestId, devicesMessage = 'deviceChoose';
 const element = id => document.getElementById(id);
-const optInCheckboxes = ['showElapsed', 'showProgress', 'showNextArtwork'];
+const optInCheckboxes = ['showElapsed', 'showProgress', 'showNextArtwork', 'showPreviousArtwork'];
 const checkboxes = ['showText', 'scrollText', 'showRemaining', ...optInCheckboxes];
 const connected = () => !socketFailed && socket?.readyState === WebSocket.OPEN;
 function send(event, payload) {
@@ -151,6 +151,7 @@ window.connectElgatoStreamDeckSocket = (port, propertyInspectorUUID, registerEve
   element('multimedia').hidden = id !== 'multimedia';
   element('text').hidden = id !== 'nowplaying';
   element('nextArtwork').hidden = id !== 'next';
+  element('previousArtwork').hidden = id !== 'previous';
   element('absoluteVolume').hidden = id !== 'setvolume';
   element('seek').hidden = !['seekback', 'seekforward'].includes(id);
   element('devices').hidden = id !== 'device';

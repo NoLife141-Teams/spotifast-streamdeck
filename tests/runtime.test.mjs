@@ -79,6 +79,37 @@ test('opted-in Next keys show the saved queue cover and restore the arrow while 
   api.stop();
 });
 
+test('Previous follows observed playback and steps back through confirmed history', async () => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return url; } } });
+  const action = key('previous');
+  client.data = { ...client.data, title: 'First', artUrl: 'cover-first', device: 'Office' };
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  client.data.artUrl = '';
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png', 'Changing artwork alone is not a track change');
+  for (const [title, artUrl] of [['Second', 'cover-second'], ['Third', 'cover-third']]) {
+    Object.assign(client.data, { title, artUrl });
+    await api.refresh(); await flush();
+  }
+  assert.equal(action.images.at(-1), 'cover-second');
+
+  await api.perform({ action, payload: {} }, ['previous']);
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'cover-second', 'An unchanged playing track does not consume history');
+  Object.assign(client.data, { title: 'Second', artUrl: 'cover-second' });
+  await api.refresh(); await flush();
+  assert.deepEqual(client.calls, [['previous']]);
+  assert.equal(action.images.at(-1), 'cover-first');
+
+  client.data.device = 'Kitchen';
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+  api.stop();
+});
+
 test('warm artwork refreshes skip the renderer and only a new key receives the cached cover', async () => {
   let requests = 0;
   const frames = [];

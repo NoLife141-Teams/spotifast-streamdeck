@@ -281,6 +281,19 @@ test('Previous retains the precise duration through a rounded read', async t => 
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
 });
 
+test('Previous distinguishes recordings with different covers and durations that round to the same second', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', artists: 'Artist', album: 'Album', duration: 220_000, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  Object.assign(client.data, { duration: 219_864, artUrl: 'cover-variant' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
 test('rapid Previous commands reconcile a track reached between status samples', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

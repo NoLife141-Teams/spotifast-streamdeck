@@ -8,7 +8,10 @@ import spotifyLinks from '../streamdeck/ui/spotify.js';
 const EMPTY_CLOCK_FRAME = artworkClockFrame({});
 const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
 // Spotifast can refine a cached whole-second duration when playback resumes.
-const sameHistoryTrack = (left, right) => samePlaybackTrack(left, right, { allowRoundedDuration: true });
+function sameHistoryTrack(left, right) {
+  const allowRoundedDuration = !left?.artUrl || !right?.artUrl || left.artUrl === right.artUrl;
+  return samePlaybackTrack(left, right, { allowRoundedDuration });
+}
 
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),

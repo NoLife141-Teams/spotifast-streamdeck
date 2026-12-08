@@ -21,7 +21,13 @@ const runtime = createRuntime(streamDeck, { client, artwork: {
 } });
 process.on('message', async message => {
   if (message.scenario) {
-    try { player.scenario(message.scenario); publish(); await runtime.refresh(); emit({ ack: message.id }); }
+    try {
+      if (message.scenario === 'reset') runtime.configure(await streamDeck.settings.getGlobalSettings());
+      player.scenario(message.scenario);
+      publish();
+      await runtime.refresh();
+      emit({ ack: message.id });
+    }
     catch (error) { emit({ ack: message.id, error: error.message }); }
   }
 });

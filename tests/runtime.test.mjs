@@ -185,6 +185,22 @@ test('Previous follows observed playback and steps back through confirmed histor
   api.stop();
 });
 
+test('Previous distinguishes recordings of different durations and ignores metadata enrichment', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', artists: 'Artist', album: 'Album', duration: null, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+  Object.assign(client.data, { duration: 120_000 });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  Object.assign(client.data, { duration: 160_000, artUrl: 'cover-extended' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
 test('rapid Previous commands reconcile a track reached between status samples', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

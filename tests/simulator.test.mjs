@@ -37,8 +37,10 @@ test('visual simulator routes dials and touch through the real SDK and resets is
   assert.notEqual(both.keys[1].image, both.keys[2].image);
   await post('key', { index: 1 });
   await waitFor(state => state.player.title === 'Été à Montréal' && state.keys[1].image === 'imgs/previous.png' && state.keys[2].image === initial.keys[2].image);
+  await post('key', { index: 2 });
+  await waitFor(state => state.player.title === 'Midnight Drive' && state.keys[1].image === both.keys[1].image);
   await post('scenario', { scenario: 'reset' });
-  await waitFor(state => state.player.title === 'Été à Montréal');
+  await waitFor(state => state.player.title === 'Été à Montréal' && state.keys[1].image === 'imgs/previous.png');
 
   assert.equal((await post('event', { index: 0, type: 'rotate', ticks: 2 })).status, 200);
   await waitFor(state => state.trace.filter(row => row.event === 'Commande' && row.detail === 'next').length === 2);

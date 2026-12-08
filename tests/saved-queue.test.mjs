@@ -142,6 +142,28 @@ test('the queue head can share the playing title when its artists differ', async
   assert.deepEqual(await read(playback), ['https://i.scdn.co/Intro']);
 });
 
+test('a stale queue head cannot establish a match when Next is enabled after playback has advanced', async t => {
+  const { save, read } = watchedQueue(t);
+  const playback = { title: 'Second', position: 1_000, shuffle: false, repeat: 'off' };
+  save('first', 'Second');
+  assert.equal(await read(playback), undefined);
+  save('Second', 'Third');
+  assert.deepEqual(await read(playback), ['https://i.scdn.co/Third']);
+});
+
+test('enriching the current track keeps its saved queue and distinguishes a longer recording', async t => {
+  const { save, read } = watchedQueue(t);
+  const playback = { title: 'Current', position: 1_000, shuffle: false, repeat: 'off' };
+  save('current', 'Future');
+  assert.deepEqual(await read(playback), ['https://i.scdn.co/Future']);
+  const detailed = { ...playback, artists: 'Artist', album: 'Album', duration: 180_000 };
+  assert.deepEqual(await read(detailed), ['https://i.scdn.co/Future']);
+
+  save('current', 'Current', 1_000, { uri: 'spotify:track:extended', duration_ms: 240_000,
+    artists: [{ name: 'Artist' }], album: { name: 'Album', images: [{ url: 'https://i.scdn.co/Extended' }] } });
+  assert.deepEqual(await read(detailed), ['https://i.scdn.co/Extended']);
+});
+
 test('an episode with no episode artwork uses the podcast show artwork', async t => {
   const { save, read } = watchedQueue(t);
   const url = 'https://i.scdn.co/show';

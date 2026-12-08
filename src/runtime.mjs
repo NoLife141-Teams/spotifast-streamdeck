@@ -1,4 +1,4 @@
-import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
+import { artworkSettings, playbackDisplay, playbackOverlays, playbackTrack, samePlaybackTrack } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
 import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset, transportArtwork } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
@@ -56,24 +56,25 @@ export function createRuntime(streamDeck, {
   }
   function observeTrack(snapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
-    const key = JSON.stringify([snapshot.title, snapshot.artists, snapshot.album]);
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    if (observedTrack && observedTrack.key !== key) {
-      const rewind = previousRequest?.origin === observedTrack.key && now() <= previousRequest.expires ? previousRequest : undefined;
+    const sameTrack = samePlaybackTrack(observedTrack, snapshot);
+    const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
+      artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };
+    if (observedTrack && !sameTrack) {
+      const rewind = samePlaybackTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
       const reached = rewind ? previousTracks.findLastIndex((track, index) =>
-        index >= previousTracks.length - rewind.steps && track.key === key) : -1;
+        index >= previousTracks.length - rewind.steps && samePlaybackTrack(track, current)) : -1;
       if (reached >= 0) {
         const remaining = rewind.steps - (previousTracks.length - reached);
         previousTracks.length = reached;
-        previousRequest = remaining > 0 ? { ...rewind, origin: key, steps: remaining } : undefined;
+        previousRequest = remaining > 0 ? { ...rewind, origin: current, steps: remaining } : undefined;
       } else {
         previousTracks.push(observedTrack);
         if (previousTracks.length > 20) previousTracks.shift();
         previousRequest = undefined;
       }
     }
-    const artUrl = snapshot.artUrl || (observedTrack?.key === key ? observedTrack.artUrl : undefined);
-    observedTrack = { key, device: snapshot.device, artUrl };
+    observedTrack = current;
   }
   const badgeOpacity = (badge, clock) => badge ? Math.min(1, Math.max(0, (badge.until - clock) / 200)) : undefined;
   function clearPlaybackFeedback(entry) {
@@ -584,8 +585,8 @@ export function createRuntime(streamDeck, {
         await client.seek(args, { snapshot: seekRequest.snapshot, ageMs: seekRequest.ageMs + Math.max(0, now() - pressedAt), valid: currentSeek });
       } else {
         if (['previous', 'next'].includes(args?.[0]) && observedTrack && previousTracks.length) {
-          const origin = observedTrack.key, requestedAt = now();
-          if (previousRequest?.origin === origin && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
+          const origin = observedTrack, requestedAt = now();
+          if (samePlaybackTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
           if (args[0] === 'previous') {
             rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
           } else if (priorRewind) {

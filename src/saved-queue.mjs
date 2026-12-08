@@ -2,6 +2,7 @@ import { watch } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { installedDataDirectory } from './local-snapshot.mjs';
+import { playbackTrack, samePlaybackTrack } from './playback-display.mjs';
 
 // Spotifast periodically saves its resume state while playing. This is a
 // snapshot of its queue, so it can briefly lag a skip or a change of device.
@@ -18,7 +19,7 @@ export function queueArtworkUrls(item) {
 
 export function createSavedQueueReader({ directoryFor = installedDataDirectory, clock = Date.now,
   openFile = open, watchDirectory = watch } = {}) {
-  let filePath, selectedExecutable, saved, playbackKey, blockedVersion, matchedSession;
+  let filePath, selectedExecutable, saved, observedTrack, contextKey, blockedVersion, matchedSession;
   let watcher, notification, loading, generation = 0, dirty = true, auditAt = 0, directoryAuditAt = 0, retryAt = 0;
 
   function detach() {
@@ -50,9 +51,10 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
           const { last_track: track, last_position_ms: position, repeat, shuffle_on: shuffle } = session;
           const artists = Array.isArray(item?.artists) ? item.artists.map(artist => artist?.name).filter(Boolean).join(', ') : '';
           const album = item?.album?.name;
+          const duration = item?.duration_ms;
           const images = queueArtworkUrls(item);
-          const cue = JSON.stringify([track, repeat, shuffle, item?.uri, item?.name, artists, album, images]);
-          saved = { version, mtimeMs, track, position, repeat, shuffle, uri: item?.uri, title: item?.name, artists, album, images, cue };
+          const cue = JSON.stringify([track, repeat, shuffle, item?.uri, item?.name, artists, album, duration, images]);
+          saved = { version, mtimeMs, track, position, repeat, shuffle, uri: item?.uri, title: item?.name, artists, album, duration, images, cue };
         } finally {
           await file.close();
         }
@@ -106,7 +108,7 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
 
   async function read(executable, playback, changed) {
     const requestedGeneration = generation;
-    let trackKey;
+    let currentTrack;
     try {
       const now = clock();
       if (!watcher || selectedExecutable !== executable || now >= directoryAuditAt) {
@@ -119,17 +121,18 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
           retryAt = 0;
           filePath = selected;
           selectedExecutable = executable;
-          saved = playbackKey = blockedVersion = matchedSession = undefined;
+          saved = observedTrack = contextKey = blockedVersion = matchedSession = undefined;
         }
         if (!filePath) return;
         if (!watcher && changed && now >= retryAt) subscribe(directory, changed);
       }
-      trackKey = JSON.stringify([playback.title, playback.artists, playback.album, playback.duration]);
-      const key = JSON.stringify([trackKey, playback.device, playback.commandRevision, playback.shuffle, playback.repeat]);
+      const key = JSON.stringify([playback.device, playback.commandRevision, playback.shuffle, playback.repeat]);
+      const sameTrack = samePlaybackTrack(observedTrack, playback);
       // The watcher may have already read the new track's session before the
       // status sample. Invalidate the last matched version on a transition.
-      if (playbackKey !== undefined && playbackKey !== key) blockedVersion = matchedSession?.version;
-      playbackKey = key;
+      if (contextKey !== undefined && (!sameTrack || contextKey !== key)) blockedVersion = matchedSession?.version;
+      currentTrack = observedTrack = playbackTrack(playback, sameTrack && contextKey === key ? observedTrack : undefined);
+      contextKey = key;
       if (!watcher || dirty || now >= auditAt || loading) await reload();
     } catch {
       // Absent, unreadable or incompatible session files leave the arrow in place.
@@ -145,19 +148,18 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
         saved.shuffle !== playback.shuffle || saved.repeat !== playback.repeat ||
         !Number.isFinite(playback.position) || !Number.isFinite(saved.position) ||
         advance < -positionToleranceMs || advance > age + positionToleranceMs) return;
+    // A stale save can still be near the current position if playback has just
+    // reached its queue head. Avoid pairing that track with the old saved URI.
+    if (saved.uri && saved.uri !== saved.track && samePlaybackTrack(saved, currentTrack)) return;
     if (matchedSession) {
       // Status has metadata but no Spotify URI. Reject a change on just one
       // side until both the player and the saved session agree on a transition.
-      const sameTrack = matchedSession.key === trackKey;
+      const sameTrack = samePlaybackTrack(matchedSession.track, currentTrack);
       const sameSavedTrack = matchedSession.uri === saved.track;
       if (sameTrack !== sameSavedTrack) return;
     }
-    matchedSession = { key: trackKey, uri: saved.track, version: saved.version };
+    matchedSession = { track: currentTrack, uri: saved.track, version: saved.version };
     if (!saved.uri || saved.uri === saved.track) return;
-    // With no URI in the status, use available metadata to disambiguate identical titles.
-    const differentArtists = saved.artists && playback.artists && saved.artists !== playback.artists;
-    const differentAlbum = saved.album && playback.album && saved.album !== playback.album;
-    if (saved.title === playback.title && !differentArtists && !differentAlbum) return;
     return saved.images;
   }
 

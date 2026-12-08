@@ -313,6 +313,30 @@ test('rapid Previous commands reconcile a track reached between status samples',
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-First'), 'previous'));
 });
 
+test('rapid Previous commands prefer the matching duration over a rounded match', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  const original = { title: 'Song', duration: 220_000, artUrl: 'cover-song' };
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  for (const track of [
+    original,
+    { title: 'Interlude', duration: 75_000, artUrl: 'cover-interlude' },
+    { ...original, duration: 219_864 },
+    { title: 'Latest', duration: 180_000, artUrl: 'cover-latest' }
+  ]) {
+    Object.assign(client.data, track);
+    await api.refresh(); await flush();
+  }
+
+  for (let press = 0; press < 3; press++) {
+    await api.perform({ action, payload: {} }, ['previous']);
+  }
+  Object.assign(client.data, original);
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+});
+
 test('Next offsets a pending rewind when both commands precede the next status sample', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

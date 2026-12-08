@@ -70,8 +70,14 @@ export function createRuntime(streamDeck, {
     }
     if (observedTrack && !sameTrack) {
       const rewind = sameHistoryTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
-      const reached = rewind ? previousTracks.findLastIndex((track, index) =>
-        index >= previousTracks.length - rewind.steps && sameHistoryTrack(track, current)) : -1;
+      let reached = -1;
+      if (rewind) {
+        const firstCandidate = previousTracks.length - rewind.steps;
+        reached = previousTracks.findLastIndex((track, index) => index >= firstCandidate && samePlaybackTrack(track, current));
+        if (reached < 0) {
+          reached = previousTracks.findLastIndex((track, index) => index >= firstCandidate && sameHistoryTrack(track, current));
+        }
+      }
       if (reached >= 0) {
         const remaining = rewind.steps - (previousTracks.length - reached);
         previousTracks.length = reached;

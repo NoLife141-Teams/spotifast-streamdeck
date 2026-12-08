@@ -9,7 +9,8 @@ const EMPTY_CLOCK_FRAME = artworkClockFrame({});
 const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
 // Spotifast can refine a cached whole-second duration when playback resumes.
 function sameHistoryTrack(left, right) {
-  const allowRoundedDuration = !left?.artUrl || !right?.artUrl || left.artUrl === right.artUrl;
+  // A recording whose artwork is still loading must not replace an earlier cover.
+  const allowRoundedDuration = (left?.artUrl ?? '') === (right?.artUrl ?? '');
   return samePlaybackTrack(left, right, { allowRoundedDuration });
 }
 

@@ -312,6 +312,34 @@ test('Previous observes a track rollover between recordings that share artwork a
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-album'), 'previous'));
 });
 
+test('Previous keeps its cover when restarting a track with a rounded duration', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const previous = key('previous'), restart = key('restart');
+  callbacks.onWillAppear({ action: previous, payload: { settings: { showPreviousArtwork: true } } });
+  callbacks.onWillAppear({ action: restart, payload: {} });
+  const current = { state: 'playing', title: 'Current', artUrl: 'cover-current' };
+  for (const track of [
+    { state: 'playing', title: 'Earlier', duration: 120_000, position: 100_000, artUrl: 'cover-earlier' },
+    { ...current, duration: 219_864, position: 217_000 },
+    { ...current, duration: 220_000, position: 219_000 }
+  ]) {
+    Object.assign(client.data, track);
+    await api.refresh(); await flush();
+  }
+  const earlierCover = transportArtwork(coverImage('cover-earlier'), 'previous');
+  assert.equal(previous.images.at(-1), earlierCover);
+
+  client.seek = async (args, options) => {
+    assert.deepEqual(args, ['seek-to', '0']);
+    assert.ok(options.valid());
+    client.data.position = 0;
+  };
+  await api.perform({ action: restart, payload: {} }, ['seek-to', '0']);
+  await api.refresh(); await flush();
+  assert.equal(previous.images.at(-1), earlierCover);
+});
+
 test('Previous preserves the earlier cover when a neighboring duration arrives without artwork', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

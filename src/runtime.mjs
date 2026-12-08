@@ -72,8 +72,10 @@ export function createRuntime(streamDeck, {
   function observeTrack(snapshot, previousSnapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    const sameTrack = crossedTrackBoundary(previousSnapshot, snapshot)
-      ? samePlaybackTrack(observedTrack, snapshot)
+    // Compare the adjacent reported durations at a rollover. The precise
+    // duration retained in history can differ from both readings after a seek.
+    const sameTrack = observedTrack && crossedTrackBoundary(previousSnapshot, snapshot)
+      ? samePlaybackTrack({ ...observedTrack, duration: previousSnapshot.duration }, snapshot)
       : sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
       artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };

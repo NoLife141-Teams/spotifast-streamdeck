@@ -22,13 +22,15 @@ export function playbackOverlays(snapshot, settings, elapsedMs) {
 }
 
 const knownDuration = duration => Number.isFinite(duration) && duration > 0;
+const roundedDuration = duration => Math.round(duration / 1_000) * 1_000;
 
 // A status sample can carry partial metadata while a track is loading.
-export function samePlaybackTrack(left, right) {
+export function samePlaybackTrack(left, right, { allowRoundedDuration = false } = {}) {
   return Boolean(left && right && left.title === right.title &&
     (!left.artists || !right.artists || left.artists === right.artists) &&
     (!left.album || !right.album || left.album === right.album) &&
-    (!knownDuration(left.duration) || !knownDuration(right.duration) || left.duration === right.duration));
+    (!knownDuration(left.duration) || !knownDuration(right.duration) || left.duration === right.duration ||
+      (allowRoundedDuration && (roundedDuration(left.duration) === right.duration || roundedDuration(right.duration) === left.duration))));
 }
 
 export function playbackTrack(snapshot, prior) {

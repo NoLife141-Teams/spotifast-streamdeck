@@ -244,6 +244,160 @@ test('Previous distinguishes recordings of different durations and ignores metad
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
 });
 
+test('Previous rewinds when Spotifast refines a cached whole-second duration', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'First', duration: 214_000, artUrl: 'cover-first' });
+  await api.refresh(); await flush();
+
+  Object.assign(client.data, { title: 'Second', duration: 220_000, artUrl: 'cover-second' });
+  await api.refresh(); await flush();
+  Object.assign(client.data, { state: 'playing', duration: 219_864 });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-first'), 'previous'));
+
+  await api.perform({ action, payload: {} }, ['previous']);
+  Object.assign(client.data, { title: 'First', duration: 213_970, artUrl: 'cover-first' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+});
+
+test('Previous retains the precise duration through a rounded read', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', duration: 219_864, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  client.data.duration = 220_000;
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  Object.assign(client.data, { duration: 220_397, artUrl: 'cover-variant' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
+test('Previous distinguishes recordings with different covers and durations that round to the same second', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', artists: 'Artist', album: 'Album', duration: 220_000, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  Object.assign(client.data, { duration: 219_864, artUrl: 'cover-variant' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
+test('Previous distinguishes a different cover after a rounded duration read', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', duration: 219_864, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  client.data.duration = 220_000;
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  Object.assign(client.data, { duration: 219_864, artUrl: 'cover-variant' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
+for (const [repeat, expectedCover] of [['off', 'cover-album'], ['track', 'cover-earlier']]) {
+  test(`Previous reconciles a position rollover between matching recordings with repeat ${repeat}`, async t => {
+    const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+    t.after(() => api.stop());
+    const action = key('previous');
+    callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+    const recording = { state: 'playing', title: 'Song', artists: 'Artist', album: 'Album', artUrl: 'cover-album', repeat };
+
+    for (const track of [
+      { state: 'playing', title: 'Earlier', duration: 120_000, position: 119_800, artUrl: 'cover-earlier' },
+      { ...recording, duration: 220_000, position: 219_800 },
+      { ...recording, duration: 219_864, position: 200 }
+    ]) {
+      Object.assign(client.data, track);
+      await api.refresh(); await flush();
+    }
+    assert.equal(action.images.at(-1), transportArtwork(coverImage(expectedCover), 'previous'));
+  });
+}
+
+for (const [initialRepeat, nextRepeat] of [['off', 'off'], ['track', 'context']]) {
+  test(`Previous distinguishes a same-album recording after manual Next with repeat ${initialRepeat}`, async t => {
+    const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+    t.after(() => api.stop());
+    const previous = key('previous'), next = key('next');
+    callbacks.onWillAppear({ action: previous, payload: { settings: { showPreviousArtwork: true } } });
+    callbacks.onWillAppear({ action: next, payload: {} });
+    const recording = { state: 'playing', title: 'Song', artists: 'Artist', album: 'Album', artUrl: 'cover-album' };
+    for (const track of [
+      { state: 'playing', title: 'Earlier', duration: 120_000, position: 100_000, artUrl: 'cover-earlier' },
+      { ...recording, duration: 220_000, position: 40_000, repeat: initialRepeat }
+    ]) {
+      Object.assign(client.data, track);
+      await api.refresh(); await flush();
+    }
+    assert.equal(previous.images.at(-1), transportArtwork(coverImage('cover-earlier'), 'previous'));
+
+    await api.perform({ action: next, payload: {} }, ['next']);
+    Object.assign(client.data, { duration: 219_864, position: 200, repeat: nextRepeat });
+    await api.refresh(); await flush();
+    assert.equal(previous.images.at(-1), transportArtwork(coverImage('cover-album'), 'previous'));
+  });
+}
+
+test('Previous keeps its cover when restarting a track with a rounded duration', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const previous = key('previous'), restart = key('restart');
+  callbacks.onWillAppear({ action: previous, payload: { settings: { showPreviousArtwork: true } } });
+  callbacks.onWillAppear({ action: restart, payload: {} });
+  const current = { state: 'playing', title: 'Current', artUrl: 'cover-current' };
+  for (const track of [
+    { state: 'playing', title: 'Earlier', duration: 120_000, position: 100_000, artUrl: 'cover-earlier' },
+    { ...current, duration: 219_864, position: 217_000 },
+    { ...current, duration: 220_000, position: 219_000 }
+  ]) {
+    Object.assign(client.data, track);
+    await api.refresh(); await flush();
+  }
+  const earlierCover = transportArtwork(coverImage('cover-earlier'), 'previous');
+  assert.equal(previous.images.at(-1), earlierCover);
+
+  client.seek = async (args, options) => {
+    assert.deepEqual(args, ['seek-to', '0']);
+    assert.ok(options.valid());
+    client.data.position = 0;
+  };
+  await api.perform({ action: restart, payload: {} }, ['seek-to', '0']);
+  await api.refresh(); await flush();
+  assert.equal(previous.images.at(-1), earlierCover);
+});
+
+test('Previous preserves the earlier cover when a neighboring duration arrives without artwork', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', artists: 'Artist', album: 'Album', duration: 220_000, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  Object.assign(client.data, { duration: 219_864, artUrl: '' });
+  await api.refresh(); await flush();
+  client.data.artUrl = 'cover-variant';
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
 test('rapid Previous commands reconcile a track reached between status samples', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());
@@ -261,6 +415,30 @@ test('rapid Previous commands reconcile a track reached between status samples',
   await api.refresh(); await flush();
   assert.deepEqual(client.calls, [['previous'], ['previous']]);
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-First'), 'previous'));
+});
+
+test('rapid Previous commands prefer the matching duration over a rounded match', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  const original = { title: 'Song', duration: 220_000, artUrl: 'cover-song' };
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  for (const track of [
+    original,
+    { title: 'Interlude', duration: 75_000, artUrl: 'cover-interlude' },
+    { ...original, duration: 219_864 },
+    { title: 'Latest', duration: 180_000, artUrl: 'cover-latest' }
+  ]) {
+    Object.assign(client.data, track);
+    await api.refresh(); await flush();
+  }
+
+  for (let press = 0; press < 3; press++) {
+    await api.perform({ action, payload: {} }, ['previous']);
+  }
+  Object.assign(client.data, original);
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
 });
 
 test('Next offsets a pending rewind when both commands precede the next status sample', async t => {

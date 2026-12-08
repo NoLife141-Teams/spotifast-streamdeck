@@ -7,11 +7,12 @@ import spotifyLinks from '../streamdeck/ui/spotify.js';
 
 const EMPTY_CLOCK_FRAME = artworkClockFrame({});
 const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
+const sameHistoryArtwork = (left, right) => (left?.artUrl ?? '') === (right?.artUrl ?? '');
+
 // Spotifast can refine a cached whole-second duration when playback resumes.
 function sameHistoryTrack(left, right) {
   // A recording whose artwork is still loading must not replace an earlier cover.
-  const allowRoundedDuration = (left?.artUrl ?? '') === (right?.artUrl ?? '');
-  return samePlaybackTrack(left, right, { allowRoundedDuration });
+  return samePlaybackTrack(left, right, { allowRoundedDuration: sameHistoryArtwork(left, right) });
 }
 
 function playbackReturnedToStart(previous, current) {
@@ -71,10 +72,13 @@ export function createRuntime(streamDeck, {
   function observeTrack(snapshot, previousSnapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    // Compare adjacent reported durations when playback returns to the start.
-    // The precise duration retained in history can differ from both readings after a seek.
-    const sameTrack = observedTrack && playbackReturnedToStart(previousSnapshot, snapshot)
-      ? samePlaybackTrack({ ...observedTrack, duration: previousSnapshot.duration }, snapshot)
+    // A position reset or artwork change can identify a transition that a retained
+    // precise duration would hide. Compare adjacent reported durations when possible.
+    const reportedDuration = previousSnapshot?.duration;
+    const compareReportedDuration = observedTrack && Number.isFinite(reportedDuration) && reportedDuration > 0 &&
+      (playbackReturnedToStart(previousSnapshot, snapshot) || !sameHistoryArtwork(observedTrack, snapshot));
+    const sameTrack = compareReportedDuration
+      ? samePlaybackTrack({ ...observedTrack, duration: reportedDuration }, snapshot)
       : sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
       artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };

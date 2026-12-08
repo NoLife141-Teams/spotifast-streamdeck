@@ -14,13 +14,12 @@ function sameHistoryTrack(left, right) {
   return samePlaybackTrack(left, right, { allowRoundedDuration });
 }
 
-function crossedTrackBoundary(previous, current) {
+function playbackReturnedToStart(previous, current) {
   const boundaryWindowMs = 5_000;
-  return previous?.state === 'playing' && previous.repeat !== 'track' &&
+  return (previous?.state === 'playing' || previous?.state === 'paused') && previous.repeat !== 'track' &&
     Number.isFinite(previous.duration) && previous.duration > 0 &&
     Number.isFinite(previous.position) && Number.isFinite(current.position) &&
-    previous.duration - previous.position <= boundaryWindowMs && current.position <= boundaryWindowMs &&
-    previous.position - current.position > boundaryWindowMs;
+    current.position <= boundaryWindowMs && previous.position - current.position > boundaryWindowMs;
 }
 
 export function createRuntime(streamDeck, {
@@ -72,9 +71,9 @@ export function createRuntime(streamDeck, {
   function observeTrack(snapshot, previousSnapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    // Compare the adjacent reported durations at a rollover. The precise
-    // duration retained in history can differ from both readings after a seek.
-    const sameTrack = observedTrack && crossedTrackBoundary(previousSnapshot, snapshot)
+    // Compare adjacent reported durations when playback returns to the start.
+    // The precise duration retained in history can differ from both readings after a seek.
+    const sameTrack = observedTrack && playbackReturnedToStart(previousSnapshot, snapshot)
       ? samePlaybackTrack({ ...observedTrack, duration: previousSnapshot.duration }, snapshot)
       : sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,

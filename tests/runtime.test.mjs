@@ -312,6 +312,28 @@ test('Previous observes a track rollover between recordings that share artwork a
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-album'), 'previous'));
 });
 
+test('Previous distinguishes a same-album recording after a manual Next from mid-track', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const previous = key('previous'), next = key('next');
+  callbacks.onWillAppear({ action: previous, payload: { settings: { showPreviousArtwork: true } } });
+  callbacks.onWillAppear({ action: next, payload: {} });
+  const recording = { state: 'playing', title: 'Song', artists: 'Artist', album: 'Album', artUrl: 'cover-album' };
+  for (const track of [
+    { state: 'playing', title: 'Earlier', duration: 120_000, position: 100_000, artUrl: 'cover-earlier' },
+    { ...recording, duration: 220_000, position: 40_000 }
+  ]) {
+    Object.assign(client.data, track);
+    await api.refresh(); await flush();
+  }
+  assert.equal(previous.images.at(-1), transportArtwork(coverImage('cover-earlier'), 'previous'));
+
+  await api.perform({ action: next, payload: {} }, ['next']);
+  Object.assign(client.data, { duration: 219_864, position: 200 });
+  await api.refresh(); await flush();
+  assert.equal(previous.images.at(-1), transportArtwork(coverImage('cover-album'), 'previous'));
+});
+
 test('Previous keeps its cover when restarting a track with a rounded duration', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

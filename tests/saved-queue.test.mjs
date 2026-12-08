@@ -124,10 +124,10 @@ function watchedQueue(t, beforeRead) {
     },
     watchDirectory(_path, _options, listener) { onEvent = listener; return watcher; } });
   t.after(() => reader.stop());
-  function save(track, name, position = 1_000, item = {}) {
+  function save(track, name, position = 1_000, item = {}, later = []) {
     version++;
     session = { last_track: 'spotify:track:' + track, last_position_ms: position, shuffle_on: false, repeat: 'off',
-      last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] }, ...item }] };
+      last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] }, ...item }, ...later] };
     onEvent?.('rename', 'session.json');
   }
   return { save, read: (playback, changed) => reader.read('spotifast.exe', playback, changed) };
@@ -149,6 +149,17 @@ test('a stale queue head cannot establish a match when Next is enabled after pla
   assert.equal(await read(playback), undefined);
   save('Second', 'Third');
   assert.deepEqual(await read(playback), ['https://i.scdn.co/Third']);
+});
+
+test('enabling Next after multiple skips cannot bind the playing track to the stale session', async t => {
+  const { save, read } = watchedQueue(t);
+  const third = { type: 'track', uri: 'spotify:track:Third', name: 'Third',
+    artists: [{ name: 'Artist' }], duration_ms: 180_000 };
+  const playback = { title: 'Third', artists: 'Artist', duration: 180_000, position: 1_000, shuffle: false, repeat: 'off' };
+  save('First', 'Second', 500, {}, [third]);
+  assert.equal(await read(playback), undefined);
+  save('Third', 'Fourth', 1_000, {}, [third]);
+  assert.deepEqual(await read(playback), ['https://i.scdn.co/Fourth'], 'The same URI later in the queue is a valid repeat');
 });
 
 test('enriching the current track keeps its saved queue and distinguishes a longer recording', async t => {

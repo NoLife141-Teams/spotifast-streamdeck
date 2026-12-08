@@ -17,6 +17,11 @@ export function queueArtworkUrls(item) {
   return sources.flatMap(images => Array.isArray(images) ? images.map(image => image?.url) : []);
 }
 
+function queueTrack(item) {
+  const artists = Array.isArray(item?.artists) ? item.artists.map(artist => artist?.name).filter(Boolean).join(', ') : '';
+  return { uri: item?.uri, title: item?.name, artists, album: item?.album?.name, duration: item?.duration_ms };
+}
+
 export function createSavedQueueReader({ directoryFor = installedDataDirectory, clock = Date.now,
   openFile = open, watchDirectory = watch } = {}) {
   let filePath, selectedExecutable, saved, observedTrack, contextKey, blockedVersion, matchedSession;
@@ -47,14 +52,14 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
           if (saved?.version === version) return;
           const session = JSON.parse(await file.readFile('utf8'));
           if (loading !== task) return;
-          const item = session.last_queue_rows?.[0];
+          const rows = Array.isArray(session.last_queue_rows) ? session.last_queue_rows : [];
+          const item = rows[0];
+          const head = queueTrack(item);
+          const laterTracks = matchedSession ? [] : rows.slice(1).map(queueTrack);
           const { last_track: track, last_position_ms: position, repeat, shuffle_on: shuffle } = session;
-          const artists = Array.isArray(item?.artists) ? item.artists.map(artist => artist?.name).filter(Boolean).join(', ') : '';
-          const album = item?.album?.name;
-          const duration = item?.duration_ms;
           const images = queueArtworkUrls(item);
-          const cue = JSON.stringify([track, repeat, shuffle, item?.uri, item?.name, artists, album, duration, images]);
-          saved = { version, mtimeMs, track, position, repeat, shuffle, uri: item?.uri, title: item?.name, artists, album, duration, images, cue };
+          const cue = JSON.stringify([track, repeat, shuffle, head, images]);
+          saved = { version, mtimeMs, track, position, repeat, shuffle, ...head, images, cue, laterTracks };
         } finally {
           await file.close();
         }
@@ -151,6 +156,11 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
     // A stale save can still be near the current position if playback has just
     // reached its queue head. Avoid pairing that track with the old saved URI.
     if (saved.uri && saved.uri !== saved.track && samePlaybackTrack(saved, currentTrack)) return;
+    // At startup, multiple skips can put the live track deeper in the old queue.
+    // Require corroborating metadata for a later row, as its title alone is too weak.
+    if (!matchedSession && saved.laterTracks.some(track => track.uri && track.uri !== saved.track &&
+      ((track.artists && currentTrack.artists) || (track.album && currentTrack.album) || (track.duration > 0 && currentTrack.duration)) &&
+      samePlaybackTrack(track, currentTrack))) return;
     if (matchedSession) {
       // Status has metadata but no Spotify URI. Reject a change on just one
       // side until both the player and the saved session agree on a transition.

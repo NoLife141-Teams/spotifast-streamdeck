@@ -25,7 +25,7 @@ test('transport covers keep the original green arrows and shade the center witho
   assert.deepEqual(previous(45, 30), green);
   assert.notDeepEqual(next(45, 30), green);
   assert.notDeepEqual(previous(27, 30), green);
-  assert.ok(next(36, 21).every(channel => channel > 70 && channel < 155));
+  assert.ok(next(36, 21).every(channel => channel > 150 && channel < 195));
   assert.equal(transportArtwork('invalid cover', 'next'), undefined);
 });
 

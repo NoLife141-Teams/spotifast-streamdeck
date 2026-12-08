@@ -175,9 +175,13 @@ const svgData = svg => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString(
 export function transportArtwork(cover, direction) {
   if (!isCoverImage(cover)) return;
   const mirror = direction === 'previous' ? ' transform="translate(72 0) scale(-1 1)"' : '';
-  const arrow = 'M21 22L42 36L21 50Z M46 22H51V50H46Z';
-  return svgData(svgKey + coverLayer(cover) + '<g' + mirror + '><path d="' + arrow +
-    '" fill="none" stroke="#111" stroke-width="2.8" stroke-linejoin="round"/><path d="' + arrow + '" fill="#fff"/></g></svg>');
+  const arrow = 'M19.5 21.5L44.5 36L19.5 50.5Z M49.5 20.5H52.5V51.5H49.5Z';
+  // The flat green matches the default key icons. Shade only the area behind
+  // the arrow so light artwork still shows through around the control.
+  const shade = '<defs><radialGradient id="transportShade"><stop stop-color="#151d12" stop-opacity=".58"/>' +
+    '<stop offset=".55" stop-color="#151d12" stop-opacity=".52"/><stop offset="1" stop-color="#151d12" stop-opacity="0"/>' +
+    '</radialGradient></defs><circle cx="36" cy="36" r="31" fill="url(#transportShade)"/>';
+  return svgData(svgKey + coverLayer(cover) + shade + '<path' + mirror + ' d="' + arrow + '" fill="#a3e635"/></svg>');
 }
 
 function renderCaption(cover, layout, fonts, { elapsedMs = 0, remainingMs, positionMs, progress, playbackFeedback, feedbackOpacity = 1 } = {}, prepared = {}) {

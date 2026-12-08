@@ -19,10 +19,13 @@ test('R12/R05: rebuilding removes obsolete output and preserves the release lice
     const metadata = JSON.parse(await readFile(path.join(fixture, 'package.json'), 'utf8')); const manifest = JSON.parse(await readFile(path.join(output, 'manifest.json'), 'utf8')); assert.equal(manifest.Version, metadata.version + '.0');
     const notices = await readFile(path.join(output, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
     const lock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+    const noticeLines = notices.split(/\r?\n/);
     const schemasVersion = lock.packages['node_modules/@elgato/schemas'].version;
     assert.equal(typeof schemasVersion, 'string'); assert.ok(schemasVersion.length > 0);
-    assert.ok(notices.split(/\r?\n/).includes('@elgato/schemas ' + schemasVersion), 'Notices must include the locked @elgato/schemas version');
-    assert.match(notices, /sharp 0\.35\.5/); assert.match(notices, /libvips.*LGPLv3/);
+    assert.ok(noticeLines.includes('@elgato/schemas ' + schemasVersion), 'Notices must include the locked @elgato/schemas version');
+    const sharpVersion = lock.packages['node_modules/sharp'].version;
+    assert.ok(noticeLines.includes('sharp ' + sharpVersion), 'Notices must include the locked sharp version');
+    assert.match(notices, /libvips.*LGPLv3/);
     await access(path.join(output, 'node_modules/@img/sharp-win32-x64/lib/libvips-42.dll'));
     assert.match(await readFile(path.join(output, 'third-party/LGPL-3.0.txt'), 'utf8'), /GNU LESSER GENERAL PUBLIC LICENSE/);
   } finally {

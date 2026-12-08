@@ -117,10 +117,11 @@ export function createRuntime(streamDeck, {
     diagnosticOnline = Boolean(snapshot);
     diagnosticHasPlayback = diagnosticOnline && Boolean(snapshot.title) && snapshot.state !== 'stopped';
   }
-  function configure(settings = {}) {
+  function configure(settings = {}, { resetHistory = false } = {}) {
     resetPolling();
-    resetPreviousTracks();
-    client.configure(settings.exePath ?? '');
+    const executable = settings.exePath ?? '';
+    if (resetHistory || String(executable).trim() !== (client.customPath ?? '')) resetPreviousTracks();
+    client.configure(executable);
     t = translations.createTranslator(translations.resolveLanguage(settings.language, streamDeck.info.application.language));
     configuration++;
     updateDiagnosticConnection();
@@ -752,7 +753,10 @@ export function createRuntime(streamDeck, {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);
     if (entry) clearPlaybackFeedback(entry);
     visible.delete(event.action.id);
-    if (suffix(event.action) === 'next' && !watchesSavedQueue()) client.stopSavedQueueWatch?.();
+    if (suffix(event.action) === 'next' && !watchesSavedQueue()) {
+      if (readingNextArtwork) readingNextArtwork = false;
+      client.stopSavedQueueWatch?.();
+    }
     requestArtwork();
     if (!visible.size) { resetPolling(); resetPreviousTracks(); }
     updateAnimationTimer();

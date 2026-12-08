@@ -153,6 +153,28 @@ test('an artwork-enabled Next key appearing during a plain read primes artwork i
   assert.equal(next.images.at(-1), transportArtwork(coverImage(nextArtworkUrl), 'next'));
 });
 
+test('replacing the only artwork-enabled Next key primes artwork after canceling its queue read', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const first = key('next', 'first'), second = key('next', 'second'), held = deferred();
+  const payload = { settings: { showNextArtwork: true } };
+  const nextArtworkUrl = 'https://i.scdn.co/next';
+  let watchRevision = 0, reads = 0;
+  client.stopSavedQueueWatch = () => { watchRevision++; };
+  client.snapshot = async ({ includeNextArtwork }) => {
+    const requested = watchRevision;
+    if (++reads === 1) await held.promise;
+    return { ...client.data, nextArtworkUrl: includeNextArtwork && requested === watchRevision ? nextArtworkUrl : undefined };
+  };
+  callbacks.onWillAppear({ action: first, payload });
+  callbacks.onWillDisappear({ action: first });
+  callbacks.onWillAppear({ action: second, payload });
+  held.resolve();
+  await flush();
+  assert.equal(reads, 2);
+  assert.equal(second.images.at(-1), transportArtwork(coverImage(nextArtworkUrl), 'next'));
+});
+
 test('Previous follows observed playback and steps back through confirmed history', async () => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   const action = key('previous');
@@ -183,6 +205,27 @@ test('Previous follows observed playback and steps back through confirmed histor
   await api.refresh(); await flush();
   assert.equal(action.images.at(-1), 'imgs/previous.png');
   api.stop();
+});
+
+test('Previous keeps its observed cover when language changes and clears it when the executable changes', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  for (const title of ['First', 'Second']) {
+    Object.assign(client.data, { title, artUrl: 'cover-' + title, device: 'Office' });
+    await api.refresh(); await flush();
+  }
+  const previousCover = transportArtwork(coverImage('cover-First'), 'previous');
+  assert.equal(action.images.at(-1), previousCover);
+
+  callbacks.global({ settings: { language: 'en' } });
+  await flush();
+  assert.equal(action.images.at(-1), previousCover);
+
+  callbacks.global({ settings: { language: 'en', exePath: 'D:/New/spotifast.exe' } });
+  await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
 });
 
 test('Previous distinguishes recordings of different durations and ignores metadata enrichment', async t => {

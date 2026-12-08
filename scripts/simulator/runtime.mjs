@@ -22,7 +22,9 @@ const runtime = createRuntime(streamDeck, { client, artwork: {
 process.on('message', async message => {
   if (message.scenario) {
     try {
-      if (message.scenario === 'reset') runtime.configure(await streamDeck.settings.getGlobalSettings());
+      if (message.scenario === 'reset') {
+        runtime.configure(await streamDeck.settings.getGlobalSettings(), { resetHistory: true });
+      }
       player.scenario(message.scenario);
       publish();
       await runtime.refresh();

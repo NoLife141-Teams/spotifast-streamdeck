@@ -80,6 +80,34 @@ test('opted-in Next keys show the saved queue cover and restore the arrow while 
   api.stop();
 });
 
+test('a queue save replaces the normal poll only while an artwork-enabled Next key is visible', async () => {
+  const { api, callbacks, client, timeouts } = await runtime();
+  const action = key('next');
+  let wake, stopped = 0;
+  const snapshot = client.snapshot.bind(client);
+  client.snapshot = options => {
+    if (options.includeNextArtwork) wake = options.onSavedQueueChange;
+    return snapshot();
+  };
+  client.stopSavedQueueWatch = () => { stopped++; };
+  callbacks.onWillAppear({ action, payload: { settings: { showNextArtwork: true } } });
+  await flush();
+  assert.equal(typeof wake, 'function');
+  const before = client.reads;
+  wake();
+  await flush();
+  assert.equal(client.reads, before + 1);
+  assert.deepEqual([...timeouts.keys()].map(timer => timer.delay), [1500]);
+
+  callbacks.onWillDisappear({ action });
+  assert.equal(stopped, 1);
+  wake();
+  await flush();
+  assert.equal(client.reads, before + 1);
+  assert.equal(timeouts.size, 0);
+  api.stop();
+});
+
 test('Previous follows observed playback and steps back through confirmed history', async () => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   const action = key('previous');

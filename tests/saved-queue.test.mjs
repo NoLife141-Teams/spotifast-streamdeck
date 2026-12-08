@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, open, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSavedQueueReader } from '../src/saved-queue.mjs';
 
 test('a saved queue supplies artwork only while its playback context is plausible', async t => {
@@ -11,7 +13,7 @@ test('a saved queue supplies artwork only while its playback context is plausibl
   const file = path.join(directory, 'session.json');
   const executable = path.join(directory, 'spotifast.exe');
   let now = 1_800_000_000_000;
-  const read = createSavedQueueReader({ directoryFor: async () => directory, clock: () => now });
+  const { read } = createSavedQueueReader({ directoryFor: async () => directory, clock: () => now });
   const playback = { title: 'Current', artists: 'Artist', device: 'Speaker', duration: 150_000,
     position: 10_000, commandRevision: 0, shuffle: false, repeat: 'off' };
   const url = 'https://i.scdn.co/track';
@@ -41,4 +43,68 @@ test('a saved queue supplies artwork only while its playback context is plausibl
   assert.deepEqual(await read(executable, { ...transitioned, position: 500 }), [episodeArt]);
   now += 46_000;
   assert.equal(await read(executable, { ...transitioned, position: 46_500 }), undefined);
+});
+
+test('the watcher coalesces saves and falls back to reads when it stops', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'spotifast-watch-queue-'));
+  const file = path.join(directory, 'session.json');
+  const temporary = path.join(directory, 'session.tmp');
+  const executable = path.join(directory, 'spotifast.exe');
+  const fakeWatcher = new EventEmitter();
+  let onEvent, callbacks = 0, opens = 0, watches = 0, closes = 0, clockOffset = 0;
+  fakeWatcher.close = () => { closes++; };
+  const reader = createSavedQueueReader({ directoryFor: async () => directory, clock: () => Date.now() + clockOffset,
+    openFile: async pathname => { opens++; return open(pathname); },
+    watchDirectory(_path, options, listener) { assert.equal(options.persistent, false); watches++; onEvent = listener; return fakeWatcher; } });
+  t.after(async () => { reader.stop(); await rm(directory, { recursive: true, force: true }); });
+  const playback = { title: 'Playing', position: 1_000, shuffle: false, repeat: 'off' };
+  const changed = () => { callbacks++; };
+  async function waitFor(predicate) {
+    const deadline = Date.now() + 2_000;
+    while (!predicate() && Date.now() < deadline) await delay(10);
+    assert.ok(predicate(), 'Watcher did not finish processing the save');
+  }
+  async function replace(name, position = 1_000) {
+    await writeFile(temporary, JSON.stringify({ last_track: 'spotify:track:current', last_position_ms: position, shuffle_on: false,
+      repeat: 'off', last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] } }] }));
+    await rename(temporary, file);
+  }
+  await replace('first');
+  assert.deepEqual(await reader.read(executable, playback, changed), ['https://i.scdn.co/first']);
+  for (let poll = 0; poll < 5; poll++) await reader.read(executable, playback, changed);
+  assert.equal(opens, 1);
+  onEvent('change', 'other.json');
+  await delay(45);
+  assert.equal(callbacks, 0);
+
+  await replace('second');
+  onEvent('rename', 'session.json');
+  onEvent('change', 'session.json');
+  await waitFor(() => callbacks > 0);
+  assert.equal(callbacks, 1);
+  assert.deepEqual(await reader.read(executable, playback, changed), ['https://i.scdn.co/second']);
+  assert.equal(opens, 2);
+
+  await replace('second', 1_200);
+  onEvent('rename', 'session.json');
+  await waitFor(() => opens >= 3);
+  await reader.read(executable, playback, changed);
+  assert.equal(opens, 3);
+  assert.equal(callbacks, 1, 'A position-only save does not wake playback');
+
+  await replace('missed-event');
+  clockOffset += 31_000;
+  assert.deepEqual(await reader.read(executable, playback, changed), ['https://i.scdn.co/missed-event']);
+  assert.equal(opens, 4);
+  assert.equal(watches, 1, 'The periodic check recovers a dropped notification');
+
+  fakeWatcher.emit('error', new Error('watch unavailable'));
+  await replace('third');
+  assert.deepEqual(await reader.read(executable, playback, changed), ['https://i.scdn.co/third']);
+  assert.equal(closes, 1);
+  assert.equal(opens, 5);
+  assert.equal(watches, 1, 'A failed watcher is retried after a delay');
+  onEvent('rename', 'session.json');
+  await delay(45);
+  assert.equal(callbacks, 1, 'An old watcher cannot wake the runtime');
 });

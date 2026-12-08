@@ -31,6 +31,7 @@ export function createRuntime(streamDeck, {
     const field = transportArtworkSetting[suffix(action)];
     return field !== undefined && settings[field] === true;
   }
+  const watchesSavedQueue = () => [...visible.values()].some(entry => entry.transportArtworkEnabled && suffix(entry.action) === 'next');
   function artworkUrl(entry) {
     if (!online) return;
     const id = suffix(entry.action);
@@ -471,6 +472,13 @@ export function createRuntime(streamDeck, {
       refresh({ background: true }).catch(report);
     }, delay);
   }
+  function savedQueueChanged() {
+    if (!started || !configured || !online || !watchesSavedQueue()) return;
+    // The save takes the place of the next routine status poll.
+    timers.clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+    refresh({ background: true }).catch(report);
+  }
   function refresh({ background = false } = {}) {
     if (!background) resetPolling();
     if (!started || !configured || !visible.size) return Promise.resolve();
@@ -483,8 +491,8 @@ export function createRuntime(streamDeck, {
         const previous = state, wasOnline = online;
         readingStatus = true;
         try {
-          const includeNextArtwork = [...visible.values()].some(entry => entry.transportArtworkEnabled && suffix(entry.action) === 'next');
-          const next = await client.snapshot({ includeNextArtwork });
+          const includeNextArtwork = watchesSavedQueue();
+          const next = await client.snapshot({ includeNextArtwork, onSavedQueueChange: savedQueueChanged });
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
@@ -498,6 +506,7 @@ export function createRuntime(streamDeck, {
           if (config !== configuration) { refreshAgain = true; continue; }
           if (retry === retryRevision) failures = Math.min(failures + 1, 4);
           online = false;
+          client.stopSavedQueueWatch?.();
           resetPreviousTracks();
           updateDiagnosticConnection();
           diagnostics.recordError(error, 'status');
@@ -725,6 +734,7 @@ export function createRuntime(streamDeck, {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);
     if (entry) clearPlaybackFeedback(entry);
     visible.delete(event.action.id);
+    if (suffix(event.action) === 'next' && !watchesSavedQueue()) client.stopSavedQueueWatch?.();
     requestArtwork();
     if (!visible.size) { resetPolling(); resetPreviousTracks(); }
     updateAnimationTimer();
@@ -744,6 +754,7 @@ export function createRuntime(streamDeck, {
     entry.transportArtworkEnabled = enabled;
     if (transportArtworkChanged) {
       invalidate(entry);
+      if (!watchesSavedQueue()) client.stopSavedQueueWatch?.();
       refresh().catch(report);
       return;
     }
@@ -811,6 +822,6 @@ export function createRuntime(streamDeck, {
       streamDeck.logger.info(t('started', { count: actions.length }));
       await refresh();
     },
-    stop() { started = false; preview = undefined; requestArtwork(); resetPolling(); resetPlaybackFeedback(); resetPreviousTracks(); updateAnimationTimer(); }
+    stop() { started = false; preview = undefined; client.stopSavedQueueWatch?.(); requestArtwork(); resetPolling(); resetPlaybackFeedback(); resetPreviousTracks(); updateAnimationTimer(); }
   };
 }

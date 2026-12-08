@@ -2,6 +2,7 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { ArtworkCache, isArtworkUrl } from '../src/core.mjs';
+import { queueArtworkUrls } from '../src/saved-queue.mjs';
 
 // Read the installed Windows player's saved queue and exercise the plugin's
 // existing image pipeline. A saved queue can lag behind actual playback.
@@ -24,8 +25,7 @@ try {
 
   const queue = Array.isArray(session.last_queue_rows) ? session.last_queue_rows : [];
   const first = queue[0];
-  const images = first?.type === 'episode' ? first.images : first?.album?.images;
-  const url = images?.find(image => isArtworkUrl(image?.url))?.url;
+  const url = queueArtworkUrls(first).find(isArtworkUrl);
   const artwork = url && await new ArtworkCache().get(url);
   const metadata = artwork && await sharp(Buffer.from(artwork.split(',')[1], 'base64')).metadata();
 

@@ -11,6 +11,11 @@ const maxSessionBytes = 4 * 1024 * 1024;
 const auditIntervalMs = 30_000;
 const writeDebounceMs = 25;
 
+export function queueArtworkUrls(item) {
+  const sources = item?.type === 'episode' ? [item.images, item.show?.images] : [item?.album?.images];
+  return sources.flatMap(images => Array.isArray(images) ? images.map(image => image?.url) : []);
+}
+
 export function createSavedQueueReader({ directoryFor = installedDataDirectory, clock = Date.now,
   openFile = open, watchDirectory = watch } = {}) {
   let filePath, selectedExecutable, saved, playbackKey, blockedVersion, matchedSession;
@@ -43,10 +48,11 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
           if (loading !== task) return;
           const item = session.last_queue_rows?.[0];
           const { last_track: track, last_position_ms: position, repeat, shuffle_on: shuffle } = session;
-          const artwork = item?.type === 'episode' ? item.images : item?.album?.images;
-          const images = Array.isArray(artwork) ? artwork.map(image => image?.url) : [];
-          const cue = JSON.stringify([track, repeat, shuffle, item?.uri, item?.name, images]);
-          saved = { version, mtimeMs, track, position, repeat, shuffle, uri: item?.uri, title: item?.name, images, cue };
+          const artists = Array.isArray(item?.artists) ? item.artists.map(artist => artist?.name).filter(Boolean).join(', ') : '';
+          const album = item?.album?.name;
+          const images = queueArtworkUrls(item);
+          const cue = JSON.stringify([track, repeat, shuffle, item?.uri, item?.name, artists, album, images]);
+          saved = { version, mtimeMs, track, position, repeat, shuffle, uri: item?.uri, title: item?.name, artists, album, images, cue };
         } finally {
           await file.close();
         }
@@ -147,7 +153,11 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
       if (sameTrack !== sameSavedTrack) return;
     }
     matchedSession = { key: trackKey, uri: saved.track, version: saved.version };
-    if (!saved.uri || saved.uri === saved.track || saved.title === playback.title) return;
+    if (!saved.uri || saved.uri === saved.track) return;
+    // With no URI in the status, use available metadata to disambiguate identical titles.
+    const differentArtists = saved.artists && playback.artists && saved.artists !== playback.artists;
+    const differentAlbum = saved.album && playback.album && saved.album !== playback.album;
+    if (saved.title === playback.title && !differentArtists && !differentAlbum) return;
     return saved.images;
   }
 

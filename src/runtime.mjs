@@ -15,8 +15,8 @@ export function createRuntime(streamDeck, {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
   const feedbackWrites = new Map();
-  let state, online = false, refreshing, refreshAgain = false, readingStatus = false, configured = false, configuration = 0;
-  let lastError = '', uiSession = 0, refreshTimer;
+  let state, online = false, refreshing, refreshAgain = false, readingNextArtwork, configured = false, configuration = 0;
+  let lastError = '', uiSession = 0, refreshTimer, commandRefreshPending = false;
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
   let diagnosticOnline = false, diagnosticHasPlayback = false;
   let failures = 0, retryRevision = 0;
@@ -466,6 +466,7 @@ export function createRuntime(streamDeck, {
   function resetPolling() {
     timers.clearTimeout(refreshTimer);
     refreshTimer = undefined;
+    commandRefreshPending = false;
     failures = 0;
     retryRevision++;
   }
@@ -479,6 +480,8 @@ export function createRuntime(streamDeck, {
   }
   function savedQueueChanged() {
     if (!started || !configured || !online || !watchesSavedQueue()) return;
+    // The pending command check will read the new queue after playback has had time to settle.
+    if (commandRefreshPending) return;
     // The save takes the place of the next routine status poll.
     timers.clearTimeout(refreshTimer);
     refreshTimer = undefined;
@@ -494,10 +497,9 @@ export function createRuntime(streamDeck, {
         const config = configuration;
         const retry = retryRevision;
         const previous = state, wasOnline = online;
-        readingStatus = true;
+        readingNextArtwork = watchesSavedQueue();
         try {
-          const includeNextArtwork = watchesSavedQueue();
-          const next = await client.snapshot({ includeNextArtwork, onSavedQueueChange: savedQueueChanged });
+          const next = await client.snapshot({ includeNextArtwork: readingNextArtwork, onSavedQueueChange: savedQueueChanged });
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
@@ -519,7 +521,7 @@ export function createRuntime(streamDeck, {
           const message = error.message ?? t('unavailable');
           if (message !== lastError) streamDeck.logger.warn(t('unavailable'));
           lastError = message;
-        } finally { readingStatus = false; }
+        } finally { readingNextArtwork = undefined; }
         const entries = [...visible.values()].filter(entry => needsStatusRender(entry, previous, wasOnline));
         if (entries.length) await renderEntries(entries);
         else await renderPreview();
@@ -532,7 +534,8 @@ export function createRuntime(streamDeck, {
   function scheduleRefresh() {
     resetPolling();
     if (!started || !visible.size) return;
-    refreshTimer = timers.setTimeout(() => { refreshTimer = undefined; refresh().catch(report); }, 250);
+    commandRefreshPending = true;
+    refreshTimer = timers.setTimeout(() => { refresh().catch(report); }, 250);
   }
   async function failed(event, error, token) {
     diagnostics.recordError(error, 'command');
@@ -580,10 +583,14 @@ export function createRuntime(streamDeck, {
         if (!currentSeek()) throw new LocalizedError('seekStale');
         await client.seek(args, { snapshot: seekRequest.snapshot, ageMs: seekRequest.ageMs + Math.max(0, now() - pressedAt), valid: currentSeek });
       } else {
-        if (args?.[0] === 'previous' && observedTrack && previousTracks.length) {
+        if (['previous', 'next'].includes(args?.[0]) && observedTrack && previousTracks.length) {
           const origin = observedTrack.key, requestedAt = now();
           if (previousRequest?.origin === origin && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
-          rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
+          if (args[0] === 'previous') {
+            rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
+          } else if (priorRewind) {
+            rewind = previousRequest = { ...priorRewind, steps: Math.max(0, priorRewind.steps - 1) };
+          } else previousRequest = undefined;
         } else if (['next', 'play-uri'].includes(args?.[0])) previousRequest = undefined;
         await client.run(args, { ordered });
       }
@@ -733,9 +740,12 @@ export function createRuntime(streamDeck, {
   });
   streamDeck.actions.onWillAppear(event => {
     const settings = event.payload.settings ?? {};
-    visible.set(event.action.id, { action: event.action, settings, transportArtworkEnabled: transportArtworkEnabled(event.action, settings) });
-    // A pending read will include this entry when it selects what to render.
-    if (!readingStatus) refresh().catch(report);
+    const artworkEnabled = transportArtworkEnabled(event.action, settings);
+    visible.set(event.action.id, { action: event.action, settings, transportArtworkEnabled: artworkEnabled });
+    // A pending read will render the new entry but may not have asked for the queue.
+    if (readingNextArtwork === undefined || (artworkEnabled && suffix(event.action) === 'next' && !readingNextArtwork)) {
+      refresh().catch(report);
+    }
   });
   streamDeck.actions.onWillDisappear(event => {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);

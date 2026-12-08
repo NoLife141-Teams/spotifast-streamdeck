@@ -124,14 +124,32 @@ function watchedQueue(t, beforeRead) {
     },
     watchDirectory(_path, _options, listener) { onEvent = listener; return watcher; } });
   t.after(() => reader.stop());
-  function save(track, name, position = 1_000) {
+  function save(track, name, position = 1_000, item = {}) {
     version++;
     session = { last_track: 'spotify:track:' + track, last_position_ms: position, shuffle_on: false, repeat: 'off',
-      last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] } }] };
+      last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] }, ...item }] };
     onEvent?.('rename', 'session.json');
   }
   return { save, read: (playback, changed) => reader.read('spotifast.exe', playback, changed) };
 }
+
+test('the queue head can share the playing title when its artists differ', async t => {
+  const { save, read } = watchedQueue(t);
+  const playback = { title: 'Intro', artists: 'Current artist', position: 1_000, shuffle: false, repeat: 'off' };
+  save('current', 'Intro', 1_000, { artists: [{ name: 'Current artist' }] });
+  assert.equal(await read(playback), undefined);
+  save('current', 'Intro', 1_000, { artists: [{ name: 'Next artist' }, { name: 'Guest' }] });
+  assert.deepEqual(await read(playback), ['https://i.scdn.co/Intro']);
+});
+
+test('an episode with no episode artwork uses the podcast show artwork', async t => {
+  const { save, read } = watchedQueue(t);
+  const url = 'https://i.scdn.co/show';
+  save('current', 'Episode', 1_000, { type: 'episode', uri: 'spotify:episode:next',
+    images: [], show: { images: [{ url }] } });
+  const playback = { title: 'Current', position: 1_000, shuffle: false, repeat: 'off' };
+  assert.deepEqual(await read(playback), [url]);
+});
 
 test('a watched session that leads playback is used as soon as the new track is observed', async t => {
   const { save, read } = watchedQueue(t);

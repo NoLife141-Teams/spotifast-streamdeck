@@ -17,7 +17,8 @@ function sameHistoryTrack(left, right) {
 
 function playbackReturnedToStart(previous, current) {
   const boundaryWindowMs = 5_000;
-  return (previous?.state === 'playing' || previous?.state === 'paused') && previous.repeat !== 'track' &&
+  const stillRepeatingTrack = previous?.repeat === 'track' && current.repeat === 'track';
+  return (previous?.state === 'playing' || previous?.state === 'paused') && !stillRepeatingTrack &&
     Number.isFinite(previous.duration) && previous.duration > 0 &&
     Number.isFinite(previous.position) && Number.isFinite(current.position) &&
     current.position <= boundaryWindowMs && previous.position - current.position > boundaryWindowMs;

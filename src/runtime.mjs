@@ -1,11 +1,12 @@
-import { artworkSettings, playbackDisplay, playbackOverlays } from './playback-display.mjs';
+import { artworkSettings, playbackDisplay, playbackOverlays, playbackTrack, samePlaybackTrack } from './playback-display.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
-import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset } from './artwork.mjs';
+import { ArtworkRenderer, artworkClockFrame, firstChangedFrame, nextScrollFrame, scrollOffset, transportArtwork } from './artwork.mjs';
 import { LocalizedError, UUID, actions, Spotifast, ArtworkCache, shortText, commandFor, absoluteVolume, seekSeconds, seekTrack } from './core.mjs';
 import translations from '../streamdeck/ui/i18n.js';
 import spotifyLinks from '../streamdeck/ui/spotify.js';
 
 const EMPTY_CLOCK_FRAME = artworkClockFrame({});
+const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
 
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
@@ -14,16 +15,29 @@ export function createRuntime(streamDeck, {
   let t = translations.createTranslator(translations.resolveLanguage('auto', streamDeck.info.application.language));
   const visible = new Map(), artworkRequests = new Map();
   const feedbackWrites = new Map();
-  let state, online = false, refreshing, refreshAgain = false, readingStatus = false, configured = false, configuration = 0;
-  let lastError = '', uiSession = 0, refreshTimer;
+  let state, online = false, refreshing, refreshAgain = false, readingNextArtwork, configured = false, configuration = 0;
+  let lastError = '', uiSession = 0, refreshTimer, commandRefreshPending = false;
   const uiRevisions = new Map(), diagnostics = createDiagnostics();
   let diagnosticOnline = false, diagnosticHasPlayback = false;
   let failures = 0, retryRevision = 0;
   let sampledAt = 0, animationTimer, animationDeadline = Infinity, animating, started = false;
   let playbackRequest, preview;
+  let observedTrack, previousRequest;
+  const previousTracks = [];
   let resolveConfigured;
   const ready = new Promise(resolve => { resolveConfigured = resolve; });
   const suffix = action => action.manifestId.slice(UUID.length + 1);
+  function transportArtworkEnabled(action, settings) {
+    const field = transportArtworkSetting[suffix(action)];
+    return field !== undefined && settings[field] === true;
+  }
+  const watchesSavedQueue = () => [...visible.values()].some(entry => entry.transportArtworkEnabled && suffix(entry.action) === 'next');
+  function artworkUrl(entry) {
+    if (!online) return;
+    const id = suffix(entry.action);
+    if (entry.transportArtworkEnabled) return id === 'next' ? state.nextArtworkUrl : previousTracks.at(-1)?.artUrl;
+    if (['nowplaying', 'volume', 'multimedia'].includes(id)) return state.artUrl;
+  }
   const report = error => streamDeck.logger.error(error);
   const userError = error => error.messageKey || (error.killed ? 'commandTimeout' : 'commandFailed');
   const statusPayload = (connected, messageKey, title, activeDevice) => ({
@@ -36,6 +50,32 @@ export function createRuntime(streamDeck, {
     entry.renderedFeedback = undefined;
   }
   const trackKey = snapshot => JSON.stringify([snapshot?.title, snapshot?.artists, snapshot?.album, snapshot?.artUrl]);
+  function resetPreviousTracks() {
+    previousTracks.length = 0;
+    observedTrack = previousRequest = undefined;
+  }
+  function observeTrack(snapshot) {
+    if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
+    if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
+    const sameTrack = samePlaybackTrack(observedTrack, snapshot);
+    const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
+      artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };
+    if (observedTrack && !sameTrack) {
+      const rewind = samePlaybackTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
+      const reached = rewind ? previousTracks.findLastIndex((track, index) =>
+        index >= previousTracks.length - rewind.steps && samePlaybackTrack(track, current)) : -1;
+      if (reached >= 0) {
+        const remaining = rewind.steps - (previousTracks.length - reached);
+        previousTracks.length = reached;
+        previousRequest = remaining > 0 ? { ...rewind, origin: current, steps: remaining } : undefined;
+      } else {
+        previousTracks.push(observedTrack);
+        if (previousTracks.length > 20) previousTracks.shift();
+        previousRequest = undefined;
+      }
+    }
+    observedTrack = current;
+  }
   const badgeOpacity = (badge, clock) => badge ? Math.min(1, Math.max(0, (badge.until - clock) / 200)) : undefined;
   function clearPlaybackFeedback(entry) {
     timers.clearTimeout(entry.playbackFeedbackTimer);
@@ -77,9 +117,11 @@ export function createRuntime(streamDeck, {
     diagnosticOnline = Boolean(snapshot);
     diagnosticHasPlayback = diagnosticOnline && Boolean(snapshot.title) && snapshot.state !== 'stopped';
   }
-  function configure(settings = {}) {
+  function configure(settings = {}, { resetHistory = false } = {}) {
     resetPolling();
-    client.configure(settings.exePath ?? '');
+    const executable = settings.exePath ?? '';
+    if (resetHistory || String(executable).trim() !== (client.customPath ?? '')) resetPreviousTracks();
+    client.configure(executable);
     t = translations.createTranslator(translations.resolveLanguage(settings.language, streamDeck.info.application.language));
     configuration++;
     updateDiagnosticConnection();
@@ -148,11 +190,22 @@ export function createRuntime(streamDeck, {
     const revision = entry.renderRevision = (entry.renderRevision || 0) + 1;
     const current = () => started && visible.get(entry.action.id) === entry && revision === entry.renderRevision && snapshot === state && connected === online && config === configuration;
     const { action, settings } = entry;
-    const artUrl = connected ? snapshot.artUrl : '';
-    if (entry.artUrl !== artUrl) { entry.artUrl = artUrl; entry.artImage = undefined; entry.artSampledAt = undefined; }
-    if (image && imageUrl === artUrl) { entry.artImage = image; entry.artSampledAt = now(); }
     const id = suffix(action);
+    const artUrl = artworkUrl(entry);
+    if (entry.artUrl !== artUrl) {
+      entry.artUrl = artUrl;
+      entry.artImage = entry.transportImage = entry.artSampledAt = undefined;
+    }
+    if (image && imageUrl === artUrl) {
+      if (entry.transportArtworkEnabled && entry.artImage !== image) entry.transportImage = transportArtwork(image, id);
+      entry.artImage = image;
+      entry.artSampledAt = now();
+    }
     let title = '', picture, feedback, buttonState, scrollOffsets, clockFrame, artworkFrame;
+    if (entry.transportArtworkEnabled) entry.managesTransportImage = true;
+    if (entry.managesTransportImage) {
+      picture = entry.transportImage ?? `imgs/${id}.png`;
+    }
     if (!connected) {
       clearPlaybackFeedback(entry);
       entry.captionKey = undefined;
@@ -276,6 +329,7 @@ export function createRuntime(streamDeck, {
     if (!online) return false;
     switch (suffix(entry.action)) {
       case 'nowplaying': return needsArtworkStatusRender(entry);
+      case 'next': case 'previous': return entry.transportArtworkEnabled && entry.artUrl !== artworkUrl(entry);
       case 'volume': case 'multimedia': return true;
       case 'playpause': return (previous.state === 'playing') !== (state.state === 'playing');
       case 'shuffle': return Boolean(previous.shuffle) !== Boolean(state.shuffle);
@@ -379,33 +433,42 @@ export function createRuntime(streamDeck, {
     }
   }
   function requestArtwork() {
-    const url = started && online && [...visible.values()].some(entry => ['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) ? state?.artUrl : undefined;
-    if (artwork.cancelExcept) {
-      artwork.cancelExcept(url);
-      for (const pendingUrl of artworkRequests.keys()) if (pendingUrl !== url) artworkRequests.delete(pendingUrl);
+    const entriesByUrl = new Map();
+    if (started && online) for (const entry of visible.values()) {
+      const url = artworkUrl(entry);
+      if (!url) continue;
+      if (!entriesByUrl.has(url)) entriesByUrl.set(url, []);
+      entriesByUrl.get(url).push(entry);
     }
-    const needsArtwork = entry => ['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action)) &&
-      (entry.artUrl !== url || !entry.artImage || (artwork.isFresh ? !artwork.isFresh(url, entry.artImage) : now() - entry.artSampledAt >= 36e5));
-    if (!url || artworkRequests.has(url) || artworkRequests.size >= 4 || ![...visible.values()].some(needsArtwork)) return;
-    const task = Promise.resolve().then(() => {
-      if (!started || !online || state?.artUrl !== url || artworkRequests.get(url) !== task) return;
-      return artwork.get(url);
-    }).then(async image => {
-      if (!image || !started || !online || state?.artUrl !== url || artworkRequests.get(url) !== task) return;
-      const changed = [];
-      for (const entry of visible.values()) {
-        if (!['nowplaying', 'volume', 'multimedia'].includes(suffix(entry.action))) continue;
-        if (entry.artUrl !== url || entry.artImage !== image) changed.push(entry);
-        else entry.artSampledAt = now();
-      }
-      await renderEntries(changed, image, url);
-      updateAnimationTimer();
-    }).catch(report).finally(() => { if (artworkRequests.get(url) === task) artworkRequests.delete(url); });
-    artworkRequests.set(url, task);
+    if (artwork.cancelExcept) {
+      artwork.cancelExcept(...entriesByUrl.keys());
+      for (const pendingUrl of artworkRequests.keys()) if (!entriesByUrl.has(pendingUrl)) artworkRequests.delete(pendingUrl);
+    }
+    for (const [url, entries] of entriesByUrl) {
+      const needsArtwork = entry => entry.artUrl !== url || !entry.artImage ||
+        (artwork.isFresh ? !artwork.isFresh(url, entry.artImage) : now() - entry.artSampledAt >= 36e5);
+      if (artworkRequests.has(url) || artworkRequests.size >= 4 || !entries.some(needsArtwork)) continue;
+      const currentRequest = () => started && online && artworkRequests.get(url) === task;
+      const task = Promise.resolve().then(() => {
+        if (currentRequest()) return artwork.get(url);
+      }).then(async image => {
+        if (!image || !currentRequest()) return;
+        const changed = [];
+        for (const entry of visible.values()) {
+          if (artworkUrl(entry) !== url) continue;
+          if (entry.artUrl !== url || entry.artImage !== image) changed.push(entry);
+          else entry.artSampledAt = now();
+        }
+        await renderEntries(changed, image, url, state.artUrl === url);
+        updateAnimationTimer();
+      }).catch(report).finally(() => { if (artworkRequests.get(url) === task) artworkRequests.delete(url); });
+      artworkRequests.set(url, task);
+    }
   }
   function resetPolling() {
     timers.clearTimeout(refreshTimer);
     refreshTimer = undefined;
+    commandRefreshPending = false;
     failures = 0;
     retryRevision++;
   }
@@ -417,6 +480,15 @@ export function createRuntime(streamDeck, {
       refresh({ background: true }).catch(report);
     }, delay);
   }
+  function savedQueueChanged() {
+    if (!started || !configured || !online || !watchesSavedQueue()) return;
+    // The pending command check will read the new queue after playback has had time to settle.
+    if (commandRefreshPending) return;
+    // The save takes the place of the next routine status poll.
+    timers.clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+    refresh({ background: true }).catch(report);
+  }
   function refresh({ background = false } = {}) {
     if (!background) resetPolling();
     if (!started || !configured || !visible.size) return Promise.resolve();
@@ -427,12 +499,13 @@ export function createRuntime(streamDeck, {
         const config = configuration;
         const retry = retryRevision;
         const previous = state, wasOnline = online;
-        readingStatus = true;
+        readingNextArtwork = watchesSavedQueue();
         try {
-          const next = await client.snapshot();
+          const next = await client.snapshot({ includeNextArtwork: readingNextArtwork, onSavedQueueChange: savedQueueChanged });
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
+          observeTrack(next);
           updateDiagnosticConnection(next);
           diagnostics.recordSuccess('status');
           failures = 0;
@@ -442,13 +515,15 @@ export function createRuntime(streamDeck, {
           if (config !== configuration) { refreshAgain = true; continue; }
           if (retry === retryRevision) failures = Math.min(failures + 1, 4);
           online = false;
+          client.stopSavedQueueWatch?.();
+          resetPreviousTracks();
           updateDiagnosticConnection();
           diagnostics.recordError(error, 'status');
           resetPlaybackFeedback();
           const message = error.message ?? t('unavailable');
           if (message !== lastError) streamDeck.logger.warn(t('unavailable'));
           lastError = message;
-        } finally { readingStatus = false; }
+        } finally { readingNextArtwork = undefined; }
         const entries = [...visible.values()].filter(entry => needsStatusRender(entry, previous, wasOnline));
         if (entries.length) await renderEntries(entries);
         else await renderPreview();
@@ -461,7 +536,8 @@ export function createRuntime(streamDeck, {
   function scheduleRefresh() {
     resetPolling();
     if (!started || !visible.size) return;
-    refreshTimer = timers.setTimeout(() => { refreshTimer = undefined; refresh().catch(report); }, 250);
+    commandRefreshPending = true;
+    refreshTimer = timers.setTimeout(() => { refresh().catch(report); }, 250);
   }
   async function failed(event, error, token) {
     diagnostics.recordError(error, 'command');
@@ -486,7 +562,7 @@ export function createRuntime(streamDeck, {
       (!originEntry || visible.get(event.action.id) === originEntry) && seekTrack(state) === seekRequest?.track;
     const currentTransfer = () => started && configuration === originConfiguration &&
       visible.get(event.action.id) === originEntry && (!originEntry || originEntry.settings.deviceId === transferTarget);
-    let request;
+    let request, rewind, priorRewind;
     try {
       await ready;
       resetPolling();
@@ -508,14 +584,27 @@ export function createRuntime(streamDeck, {
       } else if (['seek', 'seek-to'].includes(args?.[0])) {
         if (!currentSeek()) throw new LocalizedError('seekStale');
         await client.seek(args, { snapshot: seekRequest.snapshot, ageMs: seekRequest.ageMs + Math.max(0, now() - pressedAt), valid: currentSeek });
-      } else await client.run(args, { ordered });
+      } else {
+        if (['previous', 'next'].includes(args?.[0]) && observedTrack && previousTracks.length) {
+          const origin = observedTrack, requestedAt = now();
+          if (samePlaybackTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
+          if (args[0] === 'previous') {
+            rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
+          } else if (priorRewind) {
+            rewind = previousRequest = { ...priorRewind, steps: Math.max(0, priorRewind.steps - 1) };
+          } else previousRequest = undefined;
+        } else if (['next', 'play-uri'].includes(args?.[0])) previousRequest = undefined;
+        await client.run(args, { ordered });
+      }
       diagnostics.recordSuccess(launch || suffix(event.action) === 'open' ? 'open' : 'command');
       if (!started) return;
+      if (['play-uri', 'transfer'].includes(args?.[0])) resetPreviousTracks();
       if (request && playbackRequest === request) { request.accepted = true; request.until = now() + 5000; }
       const entry = visible.get(event.action.id);
       if (entry) invalidate(entry);
       scheduleRefresh();
     } catch (error) {
+      if (rewind && previousRequest === rewind) previousRequest = priorRewind;
       if (request && playbackRequest === request) playbackRequest = undefined;
       if (!started) return;
       await failed(event, error, token);
@@ -652,28 +741,45 @@ export function createRuntime(streamDeck, {
     if (!streamDeck.ui.action) { uiSession++; uiRevisions.clear(); preview = undefined; updateAnimationTimer(); }
   });
   streamDeck.actions.onWillAppear(event => {
-    visible.set(event.action.id, { action: event.action, settings: event.payload.settings ?? {} });
-    // A pending read will include this entry when it selects what to render.
-    if (!readingStatus) refresh().catch(report);
+    const settings = event.payload.settings ?? {};
+    const artworkEnabled = transportArtworkEnabled(event.action, settings);
+    visible.set(event.action.id, { action: event.action, settings, transportArtworkEnabled: artworkEnabled });
+    // A pending read will render the new entry but may not have asked for the queue.
+    if (readingNextArtwork === undefined || (artworkEnabled && suffix(event.action) === 'next' && !readingNextArtwork)) {
+      refresh().catch(report);
+    }
   });
   streamDeck.actions.onWillDisappear(event => {
     const entry = visible.get(event.action.id); if (entry) invalidate(entry);
     if (entry) clearPlaybackFeedback(entry);
     visible.delete(event.action.id);
+    if (suffix(event.action) === 'next' && !watchesSavedQueue()) {
+      if (readingNextArtwork) readingNextArtwork = false;
+      client.stopSavedQueueWatch?.();
+    }
     requestArtwork();
-    if (!visible.size) resetPolling();
+    if (!visible.size) { resetPolling(); resetPreviousTracks(); }
     updateAnimationTimer();
   });
   streamDeck.settings.onDidReceiveSettings(event => {
     const entry = visible.get(event.action.id);
     if (!entry) return;
     const next = event.payload.settings ?? {};
+    const enabled = transportArtworkEnabled(entry.action, next);
+    const transportArtworkChanged = Boolean(entry.transportArtworkEnabled) !== enabled;
     const visual = settings => Object.values(artworkSettings(settings));
     const changed = (suffix(entry.action) === 'nowplaying' && visual(entry.settings).some((value, index) => value !== visual(next)[index])) ||
       (suffix(entry.action) === 'setvolume' && absoluteVolume(entry.settings) !== absoluteVolume(next)) ||
       (['seekback', 'seekforward'].includes(suffix(entry.action)) && seekSeconds(entry.settings) !== seekSeconds(next)) ||
       (suffix(entry.action) === 'playlist' && spotifyLinks.shortcutName(entry.settings.displayName) !== spotifyLinks.shortcutName(next.displayName));
     entry.settings = next;
+    entry.transportArtworkEnabled = enabled;
+    if (transportArtworkChanged) {
+      invalidate(entry);
+      if (!watchesSavedQueue()) client.stopSavedQueueWatch?.();
+      refresh().catch(report);
+      return;
+    }
     if (!changed) return;
     invalidate(entry);
     updateAnimationTimer();
@@ -720,6 +826,7 @@ export function createRuntime(streamDeck, {
   streamDeck.ui.onSendToPlugin(event => { inspectorRequest(event).catch(report); });
   streamDeck.system.onSystemDidWakeUp(() => {
     resetPolling();
+    resetPreviousTracks();
     client.configure(client.customPath);
     configuration++;
     updateDiagnosticConnection();
@@ -737,6 +844,6 @@ export function createRuntime(streamDeck, {
       streamDeck.logger.info(t('started', { count: actions.length }));
       await refresh();
     },
-    stop() { started = false; preview = undefined; requestArtwork(); resetPolling(); resetPlaybackFeedback(); updateAnimationTimer(); }
+    stop() { started = false; preview = undefined; client.stopSavedQueueWatch?.(); requestArtwork(); resetPolling(); resetPlaybackFeedback(); resetPreviousTracks(); updateAnimationTimer(); }
   };
 }

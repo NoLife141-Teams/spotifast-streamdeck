@@ -20,3 +20,22 @@ export function playbackOverlays(snapshot, settings, elapsedMs) {
     positionMs: settings.showElapsed === true ? display.positionMs : undefined,
     progress: settings.showProgress === true ? display.progress : undefined };
 }
+
+const knownDuration = duration => Number.isFinite(duration) && duration > 0;
+
+// A status sample can carry partial metadata while a track is loading.
+export function samePlaybackTrack(left, right) {
+  return Boolean(left && right && left.title === right.title &&
+    (!left.artists || !right.artists || left.artists === right.artists) &&
+    (!left.album || !right.album || left.album === right.album) &&
+    (!knownDuration(left.duration) || !knownDuration(right.duration) || left.duration === right.duration));
+}
+
+export function playbackTrack(snapshot, prior) {
+  return {
+    title: snapshot.title,
+    artists: snapshot.artists || prior?.artists,
+    album: snapshot.album || prior?.album,
+    duration: knownDuration(snapshot.duration) ? snapshot.duration : prior?.duration
+  };
+}

@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRuntime } from '../src/runtime.mjs';
-import { ArtworkRenderer, scrollOffset } from '../src/artwork.mjs';
+import { ArtworkRenderer, scrollOffset, transportArtwork } from '../src/artwork.mjs';
 import { UUID, LocalizedError, Spotifast } from '../src/core.mjs';
 
 export const deferred = () => { let resolve, reject; const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; }); return { promise, resolve, reject }; };
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const coverImage = key => 'data:image/png;base64,' + Buffer.from(key).toString('base64');
 const textMetrics = new ArtworkRenderer();
 function key(id = 'nowplaying', instance = id) {
   return { id: instance, manifestId: UUID + '.' + id, isKey: () => true, states: [], images: [], titles: [], alerts: 0,
@@ -49,6 +50,238 @@ async function runtime(options = {}) {
   const select = action => { const previous = sdk.ui.action; sdk.ui.action = undefined; if (previous) callbacks.uiDisappear({ action: previous }); sdk.ui.action = action; if (action) callbacks.uiAppear({ action }); };
   return { api, client, sdk, callbacks, messages, warnings, errors, select, timeouts, animationTimers };
 }
+
+test('opted-in Next keys show the saved queue cover and restore the arrow while it updates or when disabled', async () => {
+  const requests = [];
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { requests.push(url); return coverImage(url); } } });
+  const regular = key('next', 'regular'), next = key('next', 'artwork'), current = key();
+  client.data.title = 'Current';
+  client.data.artUrl = 'https://i.scdn.co/current';
+  client.data.nextArtworkUrl = 'https://i.scdn.co/next';
+  callbacks.onWillAppear({ action: regular, payload: {} });
+  callbacks.onWillAppear({ action: next, payload: { settings: { showNextArtwork: true } } });
+  callbacks.onWillAppear({ action: current, payload: {} });
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), transportArtwork(coverImage(client.data.nextArtworkUrl), 'next'));
+  assert.ok(current.images.at(-1).includes(coverImage(client.data.artUrl)));
+  assert.deepEqual(regular.images, []);
+  assert.deepEqual(new Set(requests), new Set([client.data.artUrl, client.data.nextArtworkUrl]));
+
+  client.data.title = 'Next';
+  client.data.nextArtworkUrl = undefined;
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), 'imgs/next.png');
+  client.data.nextArtworkUrl = 'https://i.scdn.co/new-next';
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), transportArtwork(coverImage(client.data.nextArtworkUrl), 'next'));
+  callbacks.settings({ action: next, payload: { settings: { showNextArtwork: false } } });
+  await api.refresh(); await flush();
+  assert.equal(next.images.at(-1), 'imgs/next.png');
+  api.stop();
+});
+
+test('a queue save replaces the normal poll only while an artwork-enabled Next key is visible', async () => {
+  const { api, callbacks, client, timeouts } = await runtime();
+  const action = key('next');
+  let wake, stopped = 0;
+  const snapshot = client.snapshot.bind(client);
+  client.snapshot = options => {
+    if (options.includeNextArtwork) wake = options.onSavedQueueChange;
+    return snapshot();
+  };
+  client.stopSavedQueueWatch = () => { stopped++; };
+  callbacks.onWillAppear({ action, payload: { settings: { showNextArtwork: true } } });
+  await flush();
+  assert.equal(typeof wake, 'function');
+  const before = client.reads;
+  wake();
+  await flush();
+  assert.equal(client.reads, before + 1);
+  assert.deepEqual([...timeouts.keys()].map(timer => timer.delay), [1500]);
+
+  callbacks.onWillDisappear({ action });
+  assert.equal(stopped, 1);
+  wake();
+  await flush();
+  assert.equal(client.reads, before + 1);
+  assert.equal(timeouts.size, 0);
+  api.stop();
+});
+
+test('a queue save preserves the delayed status check after a playback command', async t => {
+  const { api, callbacks, client, timeouts } = await runtime();
+  t.after(() => api.stop());
+  const action = key('next');
+  const snapshot = client.snapshot.bind(client);
+  let wake;
+  client.snapshot = options => {
+    if (options.includeNextArtwork) wake = options.onSavedQueueChange;
+    return snapshot();
+  };
+  callbacks.onWillAppear({ action, payload: { settings: { showNextArtwork: true } } });
+  await flush();
+  await api.perform({ action, payload: {} }, ['next']);
+  const [scheduled] = timeouts.keys();
+  assert.equal(scheduled.delay, 250);
+  const before = client.reads;
+  wake();
+  await flush();
+  assert.equal(client.reads, before);
+  assert.deepEqual([...timeouts.keys()], [scheduled]);
+  const runTimer = timeouts.get(scheduled);
+  timeouts.delete(scheduled);
+  runTimer();
+  await flush();
+  assert.equal(client.reads, before + 1);
+});
+
+test('an artwork-enabled Next key appearing during a plain read primes artwork immediately', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const first = deferred(), requests = [], next = key('next');
+  const nextArtworkUrl = 'https://i.scdn.co/next';
+  client.snapshot = async ({ includeNextArtwork }) => {
+    requests.push(includeNextArtwork);
+    if (requests.length === 1) await first.promise;
+    return { ...client.data, nextArtworkUrl: includeNextArtwork ? nextArtworkUrl : undefined };
+  };
+  callbacks.onWillAppear({ action: key('playpause'), payload: {} });
+  callbacks.onWillAppear({ action: next, payload: { settings: { showNextArtwork: true } } });
+  first.resolve();
+  await flush();
+  assert.deepEqual(requests, [false, true]);
+  assert.equal(next.images.at(-1), transportArtwork(coverImage(nextArtworkUrl), 'next'));
+});
+
+test('replacing the only artwork-enabled Next key primes artwork after canceling its queue read', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const first = key('next', 'first'), second = key('next', 'second'), held = deferred();
+  const payload = { settings: { showNextArtwork: true } };
+  const nextArtworkUrl = 'https://i.scdn.co/next';
+  let watchRevision = 0, reads = 0;
+  client.stopSavedQueueWatch = () => { watchRevision++; };
+  client.snapshot = async ({ includeNextArtwork }) => {
+    const requested = watchRevision;
+    if (++reads === 1) await held.promise;
+    return { ...client.data, nextArtworkUrl: includeNextArtwork && requested === watchRevision ? nextArtworkUrl : undefined };
+  };
+  callbacks.onWillAppear({ action: first, payload });
+  callbacks.onWillDisappear({ action: first });
+  callbacks.onWillAppear({ action: second, payload });
+  held.resolve();
+  await flush();
+  assert.equal(reads, 2);
+  assert.equal(second.images.at(-1), transportArtwork(coverImage(nextArtworkUrl), 'next'));
+});
+
+test('Previous follows observed playback and steps back through confirmed history', async () => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  const action = key('previous');
+  client.data = { ...client.data, title: 'First', artUrl: 'cover-first', device: 'Office' };
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  client.data.artUrl = '';
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png', 'Changing artwork alone is not a track change');
+  for (const [title, artUrl] of [['Second', 'cover-second'], ['Third', 'cover-third']]) {
+    Object.assign(client.data, { title, artUrl });
+    await api.refresh(); await flush();
+  }
+  const secondCover = transportArtwork(coverImage('cover-second'), 'previous');
+  assert.equal(action.images.at(-1), secondCover);
+
+  await api.perform({ action, payload: {} }, ['previous']);
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), secondCover, 'An unchanged playing track does not consume history');
+  Object.assign(client.data, { title: 'Second', artUrl: 'cover-second' });
+  await api.refresh(); await flush();
+  assert.deepEqual(client.calls, [['previous']]);
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-first'), 'previous'));
+
+  client.data.device = 'Kitchen';
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+  api.stop();
+});
+
+test('Previous keeps its observed cover when language changes and clears it when the executable changes', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  for (const title of ['First', 'Second']) {
+    Object.assign(client.data, { title, artUrl: 'cover-' + title, device: 'Office' });
+    await api.refresh(); await flush();
+  }
+  const previousCover = transportArtwork(coverImage('cover-First'), 'previous');
+  assert.equal(action.images.at(-1), previousCover);
+
+  callbacks.global({ settings: { language: 'en' } });
+  await flush();
+  assert.equal(action.images.at(-1), previousCover);
+
+  callbacks.global({ settings: { language: 'en', exePath: 'D:/New/spotifast.exe' } });
+  await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+});
+
+test('Previous distinguishes recordings of different durations and ignores metadata enrichment', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', artists: 'Artist', album: 'Album', duration: null, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+  Object.assign(client.data, { duration: 120_000 });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  Object.assign(client.data, { duration: 160_000, artUrl: 'cover-extended' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
+test('rapid Previous commands reconcile a track reached between status samples', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  for (const title of ['First', 'Second', 'Third', 'Fourth']) {
+    Object.assign(client.data, { title, artUrl: 'cover-' + title });
+    await api.refresh(); await flush();
+  }
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-Third'), 'previous'));
+
+  await api.perform({ action, payload: {} }, ['previous']);
+  await api.perform({ action, payload: {} }, ['previous']);
+  Object.assign(client.data, { title: 'Second', artUrl: 'cover-Second' });
+  await api.refresh(); await flush();
+  assert.deepEqual(client.calls, [['previous'], ['previous']]);
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-First'), 'previous'));
+});
+
+test('Next offsets a pending rewind when both commands precede the next status sample', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const previous = key('previous'), next = key('next');
+  callbacks.onWillAppear({ action: previous, payload: { settings: { showPreviousArtwork: true } } });
+  callbacks.onWillAppear({ action: next, payload: {} });
+  for (const title of ['First', 'Second', 'Third', 'Fourth']) {
+    Object.assign(client.data, { title, artUrl: 'cover-' + title });
+    await api.refresh(); await flush();
+  }
+
+  await api.perform({ action: previous, payload: {} }, ['previous']);
+  await api.perform({ action: previous, payload: {} }, ['previous']);
+  await api.perform({ action: next, payload: {} }, ['next']);
+  Object.assign(client.data, { title: 'Third', artUrl: 'cover-Third' });
+  await api.refresh(); await flush();
+  assert.deepEqual(client.calls, [['previous'], ['previous'], ['next']]);
+  assert.equal(previous.images.at(-1), transportArtwork(coverImage('cover-Second'), 'previous'));
+});
 
 test('warm artwork refreshes skip the renderer and only a new key receives the cached cover', async () => {
   let requests = 0;

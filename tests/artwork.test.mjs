@@ -1,10 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { ArtworkRenderer, fitCaption, captionSvg, scrollOffset, formatRemaining } from '../src/artwork.mjs';
+import sharp from 'sharp';
+import { ArtworkRenderer, fitCaption, captionSvg, scrollOffset, formatRemaining, transportArtwork } from '../src/artwork.mjs';
 import { remainingTime, parseNowPlaying, ArtworkCache } from '../src/core.mjs';
 
 const renderer = new ArtworkRenderer({ fallbackPath: new URL('../streamdeck/imgs/music.png', import.meta.url) });
+test('transport covers keep the original green arrows and shade the center without adding an outline', async () => {
+  const background = [255, 255, 255];
+  const green = [163, 230, 53];
+  const png = await sharp({ create: { width: 144, height: 144, channels: 3,
+    background: { r: background[0], g: background[1], b: background[2] } } }).png().toBuffer();
+  const cover = 'data:image/png;base64,' + png.toString('base64');
+  async function pixels(direction) {
+    const svg = Buffer.from(transportArtwork(cover, direction).split(',')[1], 'base64');
+    assert.doesNotMatch(svg.toString(), /\bstroke=/);
+    const { data, info } = await sharp(svg).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    return (x, y) => [...data.subarray((2 * y * info.width + 2 * x) * 3, (2 * y * info.width + 2 * x) * 3 + 3)];
+  }
+  const [next, previous] = await Promise.all([pixels('next'), pixels('previous')]);
+  assert.deepEqual(next(5, 5), background);
+  assert.deepEqual(previous(5, 5), background);
+  assert.deepEqual(next(27, 30), green);
+  assert.deepEqual(previous(45, 30), green);
+  assert.notDeepEqual(next(45, 30), green);
+  assert.notDeepEqual(previous(27, 30), green);
+  assert.ok(next(36, 21).every(channel => channel > 150 && channel < 195));
+  assert.equal(transportArtwork('invalid cover', 'next'), undefined);
+});
+
 test('title and artist use real font widths and stay inside 60 pixels', async () => {
   const fonts = await renderer.fonts;
   assert.ok(fonts.regular, 'Windows Arial font must load');

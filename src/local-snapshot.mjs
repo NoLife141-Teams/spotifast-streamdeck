@@ -7,6 +7,15 @@ const deviceQuery = { verb: 'devices', replyPrefix: 'spotifast:devices ', replyL
 const replyTimeout = 250;
 const eligibilityLifetimeMs = 5_000;
 
+export async function installedDataDirectory(executable, files = { access, realpath }) {
+  const { LOCALAPPDATA, ProgramFiles } = process.env;
+  if (process.platform !== 'win32' || !LOCALAPPDATA || !path.isAbsolute(executable)) return;
+  const selected = path.resolve(executable).toLowerCase();
+  if (await isInstalled(executable, selected, LOCALAPPDATA, ProgramFiles, files)) {
+    return path.join(LOCALAPPDATA, 'paolino', 'spotifast', 'data');
+  }
+}
+
 export function createLocalSnapshotReader({ now = () => performance.now(), files = { access, readFile, realpath } } = {}) {
   let eligibility;
   async function readSnapshot(executable, query, recheckInstallation, signal, valid) {
@@ -22,11 +31,11 @@ export function createLocalSnapshotReader({ now = () => performance.now(), files
     if (recheckInstallation || eligibility?.selected !== selected || eligibility.localAppData !== LOCALAPPDATA ||
         eligibility.programFiles !== ProgramFiles || checkedAt >= eligibility.expiresAt) {
       eligibility = undefined;
-      const eligible = await isInstalled(executable, selected, LOCALAPPDATA, ProgramFiles, files);
+      const directory = await installedDataDirectory(executable, files);
       signal?.throwIfAborted();
-      eligibility = { selected, localAppData: LOCALAPPDATA, programFiles: ProgramFiles, eligible, expiresAt: checkedAt + eligibilityLifetimeMs };
+      eligibility = { selected, localAppData: LOCALAPPDATA, programFiles: ProgramFiles, directory, expiresAt: checkedAt + eligibilityLifetimeMs };
     }
-    if (eligibility.eligible && (!valid || valid())) return readInstanceSnapshot(LOCALAPPDATA, files.readFile, query, signal, valid);
+    if (eligibility.directory && (!valid || valid())) return readInstanceSnapshot(eligibility.directory, files.readFile, query, signal, valid);
   }
   return function readLocalSnapshot(executable, { recheckInstallation = false, inventory = false, valid } = {}) {
     const query = inventory ? deviceQuery : playbackQuery;
@@ -66,10 +75,10 @@ async function isInstalled(executable, selected, localAppData, programFiles, fil
   });
 }
 
-async function readInstanceSnapshot(localAppData, readDescriptor, { verb, replyPrefix, replyLimit }, signal, valid) {
+async function readInstanceSnapshot(directory, readDescriptor, { verb, replyPrefix, replyLimit }, signal, valid) {
   // Read the descriptor each time so a restarted player can publish a new
   // port and token. The token is sent only over the local control connection.
-  const key = await readDescriptor(path.join(localAppData, 'paolino', 'spotifast', 'data', 'instance', 'instance.key'), { encoding: 'utf8', signal });
+  const key = await readDescriptor(path.join(directory, 'instance', 'instance.key'), { encoding: 'utf8', signal });
   signal?.throwIfAborted();
   if (valid && !valid()) return;
   const descriptor = /^(\d{1,5})\r?\n([0-9a-f]{64})\r?\n$/i.exec(key);

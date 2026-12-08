@@ -23,6 +23,7 @@ export function createPlayer({ now = () => performance.now() } = {}) {
   function reset() { index = 0; position = 65000; sampledAt = now(); mode = 'normal'; state = 'playing'; volume = rememberedVolume = 50; shuffle = false; repeat = 'off'; saved = 'no'; }
   return {
     snapshot,
+    nextArtworkUrl() { return state === 'stopped' ? undefined : 'demo:' + ((index + 1) % tracks.length); },
     get online() { return mode !== 'offline'; },
     get scenarioName() { return mode; },
     scenario(value) {

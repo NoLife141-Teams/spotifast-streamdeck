@@ -23,6 +23,14 @@ small{display:block;color:#bbb;margin-top:5px;line-height:1.4}[hidden]{display:n
 <section id="absoluteVolume" hidden><label for="volumePercent" data-i18n="absoluteVolumeLabel">Set volume (%)</label><input id="volumePercent" type="number" min="0" max="100" step="1" value="50"><small data-i18n="absoluteVolumeHint">Sets exactly this volume, including in Multi Actions. 0 is silent.</small></section>
 <section id="seek" hidden><label for="seekSeconds" data-i18n="seekLabel">Seek step (seconds)</label><input id="seekSeconds" type="number" min="1" max="3600" step="1" value="10"><small data-i18n="seekHint">Requires a recent, known track. A changed track cancels a waiting seek.</small></section>
 <section id="devices" hidden><label for="deviceId" data-i18n="deviceLabel">Transfer to this device</label><select id="deviceId"><option value="" data-i18n="deviceChoose">Choose a device after refreshing</option></select><button id="refreshDevices" data-i18n="refreshDevices">Refresh devices</button><small id="devicesFeedback" role="status" aria-live="polite"></small><small data-i18n="deviceHint">Only pressing this key transfers playback to the chosen device. No device is selected automatically.</small></section>
+<section id="nextArtwork" hidden>
+<label><input id="showNextArtwork" type="checkbox"> <span data-i18n="showNextArtwork">Show the next track’s artwork</span></label>
+<small data-i18n="nextArtworkHint">If the arrow stays visible, open Spotifast’s Queue to load upcoming tracks.</small>
+</section>
+<section id="previousArtwork" hidden>
+<label><input id="showPreviousArtwork" type="checkbox"> <span data-i18n="showPreviousArtwork">Show the previous track’s artwork</span></label>
+<small data-i18n="previousArtworkHint">The cover appears after the plugin has seen a track change on the current device.</small>
+</section>
 <section id="text" hidden>
 <label><input id="showText" type="checkbox" checked> <span data-i18n="showText">Show the title and artist on the artwork</span></label>
 <label for="captionLayout" data-i18n="captionLayout">Text layout</label>

@@ -9,7 +9,10 @@ const emit = value => { if (process.connected) process.send(value); };
 const publish = () => emit({ player: { ...player.snapshot(), online: player.online, scenario: player.scenarioName } });
 const client = {
   configure() {},
-  async snapshot() { if (!player.online) throw new Error('Simulated offline scenario'); return player.snapshot(); },
+  async snapshot({ includeNextArtwork } = {}) {
+    if (!player.online) throw new Error('Simulated offline scenario');
+    return { ...player.snapshot(), nextArtworkUrl: includeNextArtwork ? player.nextArtworkUrl() : undefined };
+  },
   async run(args) { player.run(args); emit({ command: args }); publish(); },
   async open() { player.open(); emit({ command: ['open'] }); publish(); }
 };
@@ -18,7 +21,15 @@ const runtime = createRuntime(streamDeck, { client, artwork: {
 } });
 process.on('message', async message => {
   if (message.scenario) {
-    try { player.scenario(message.scenario); publish(); await runtime.refresh(); emit({ ack: message.id }); }
+    try {
+      if (message.scenario === 'reset') {
+        runtime.configure(await streamDeck.settings.getGlobalSettings(), { resetHistory: true });
+      }
+      player.scenario(message.scenario);
+      publish();
+      await runtime.refresh();
+      emit({ ack: message.id });
+    }
     catch (error) { emit({ ack: message.id, error: error.message }); }
   }
 });

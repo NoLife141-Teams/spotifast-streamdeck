@@ -59,13 +59,18 @@ export function createRuntime(streamDeck, {
     const key = JSON.stringify([snapshot.title, snapshot.artists, snapshot.album]);
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
     if (observedTrack && observedTrack.key !== key) {
-      if (previousRequest?.origin === observedTrack.key && previousRequest.target === key && now() <= previousRequest.expires) {
-        previousTracks.pop();
+      const rewind = previousRequest?.origin === observedTrack.key && now() <= previousRequest.expires ? previousRequest : undefined;
+      const reached = rewind ? previousTracks.findLastIndex((track, index) =>
+        index >= previousTracks.length - rewind.steps && track.key === key) : -1;
+      if (reached >= 0) {
+        const remaining = rewind.steps - (previousTracks.length - reached);
+        previousTracks.length = reached;
+        previousRequest = remaining > 0 ? { ...rewind, origin: key, steps: remaining } : undefined;
       } else {
         previousTracks.push(observedTrack);
         if (previousTracks.length > 20) previousTracks.shift();
+        previousRequest = undefined;
       }
-      previousRequest = undefined;
     }
     const artUrl = snapshot.artUrl || (observedTrack?.key === key ? observedTrack.artUrl : undefined);
     observedTrack = { key, device: snapshot.device, artUrl };
@@ -552,7 +557,7 @@ export function createRuntime(streamDeck, {
       (!originEntry || visible.get(event.action.id) === originEntry) && seekTrack(state) === seekRequest?.track;
     const currentTransfer = () => started && configuration === originConfiguration &&
       visible.get(event.action.id) === originEntry && (!originEntry || originEntry.settings.deviceId === transferTarget);
-    let request, rewind;
+    let request, rewind, priorRewind;
     try {
       await ready;
       resetPolling();
@@ -576,7 +581,9 @@ export function createRuntime(streamDeck, {
         await client.seek(args, { snapshot: seekRequest.snapshot, ageMs: seekRequest.ageMs + Math.max(0, now() - pressedAt), valid: currentSeek });
       } else {
         if (args?.[0] === 'previous' && observedTrack && previousTracks.length) {
-          rewind = previousRequest = { origin: observedTrack.key, target: previousTracks.at(-1).key, expires: now() + 5_000 };
+          const origin = observedTrack.key, requestedAt = now();
+          if (previousRequest?.origin === origin && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
+          rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
         } else if (['next', 'play-uri'].includes(args?.[0])) previousRequest = undefined;
         await client.run(args, { ordered });
       }
@@ -588,7 +595,7 @@ export function createRuntime(streamDeck, {
       if (entry) invalidate(entry);
       scheduleRefresh();
     } catch (error) {
-      if (rewind && previousRequest === rewind) previousRequest = undefined;
+      if (rewind && previousRequest === rewind) previousRequest = priorRewind;
       if (request && playbackRequest === request) playbackRequest = undefined;
       if (!started) return;
       await failed(event, error, token);

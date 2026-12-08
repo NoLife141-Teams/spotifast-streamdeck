@@ -7,6 +7,12 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSavedQueueReader } from '../src/saved-queue.mjs';
 
+async function waitFor(predicate) {
+  const deadline = Date.now() + 2_000;
+  while (!predicate() && Date.now() < deadline) await delay(10);
+  assert.ok(predicate(), 'Watcher did not finish processing the save');
+}
+
 test('a saved queue supplies artwork only while its playback context is plausible', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'spotifast-saved-queue-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -35,6 +41,8 @@ test('a saved queue supplies artwork only while its playback context is plausibl
 
   const transitioned = { ...playback, title: 'Next', position: 0, commandRevision: 1 };
   assert.equal(await read(executable, transitioned), undefined);
+  await save({ ...saved, last_position_ms: 800 });
+  assert.equal(await read(executable, transitioned), undefined);
   const episodeArt = 'https://i.scdn.co/episode';
   now += 1000;
   await save({ ...saved, last_track: item.uri, last_position_ms: 300, last_queue_rows: [
@@ -59,11 +67,6 @@ test('the watcher coalesces saves and falls back to reads when it stops', async 
   t.after(async () => { reader.stop(); await rm(directory, { recursive: true, force: true }); });
   const playback = { title: 'Playing', position: 1_000, shuffle: false, repeat: 'off' };
   const changed = () => { callbacks++; };
-  async function waitFor(predicate) {
-    const deadline = Date.now() + 2_000;
-    while (!predicate() && Date.now() < deadline) await delay(10);
-    assert.ok(predicate(), 'Watcher did not finish processing the save');
-  }
   async function replace(name, position = 1_000) {
     await writeFile(temporary, JSON.stringify({ last_track: 'spotify:track:current', last_position_ms: position, shuffle_on: false,
       repeat: 'off', last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] } }] }));
@@ -107,4 +110,59 @@ test('the watcher coalesces saves and falls back to reads when it stops', async 
   onEvent('rename', 'session.json');
   await delay(45);
   assert.equal(callbacks, 1, 'An old watcher cannot wake the runtime');
+});
+
+function watchedQueue(t, beforeRead) {
+  const watcher = new EventEmitter();
+  watcher.close = () => {};
+  let onEvent, version = 0, session;
+  const reader = createSavedQueueReader({ directoryFor: async () => '.', clock: () => 10_000,
+    async openFile() {
+      const data = session, openedVersion = version;
+      return { async stat() { return { mtimeMs: 10_000, ctimeMs: openedVersion, size: 100 }; },
+        async readFile() { await beforeRead?.(openedVersion); return JSON.stringify(data); }, async close() {} };
+    },
+    watchDirectory(_path, _options, listener) { onEvent = listener; return watcher; } });
+  t.after(() => reader.stop());
+  function save(track, name, position = 1_000) {
+    version++;
+    session = { last_track: 'spotify:track:' + track, last_position_ms: position, shuffle_on: false, repeat: 'off',
+      last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] } }] };
+    onEvent?.('rename', 'session.json');
+  }
+  return { save, read: (playback, changed) => reader.read('spotifast.exe', playback, changed) };
+}
+
+test('a watched session that leads playback is used as soon as the new track is observed', async t => {
+  const { save, read } = watchedQueue(t);
+  const playback = { title: 'First', position: 1_000, shuffle: false, repeat: 'off', commandRevision: 0 };
+  let callbacks = 0;
+  const change = () => { callbacks++; };
+  save('first', 'Second');
+  assert.deepEqual(await read(playback, change), ['https://i.scdn.co/Second']);
+  save('Second', 'Third');
+  await waitFor(() => callbacks === 1);
+  assert.equal(await read(playback, change), undefined);
+  assert.equal(await read({ ...playback, commandRevision: 1 }, change), undefined);
+  assert.deepEqual(await read({ ...playback, title: 'Second', commandRevision: 1 }, change), ['https://i.scdn.co/Third']);
+});
+
+test('a queue change during a position-only read still wakes playback', async t => {
+  let reading = false, finish, callbacks = 0;
+  const pendingRead = new Promise(resolve => { finish = resolve; });
+  const { save, read } = watchedQueue(t, async version => {
+    if (version === 2) { reading = true; await pendingRead; }
+  });
+  t.after(finish);
+  const playback = { title: 'First', position: 1_300, shuffle: false, repeat: 'off' };
+  const change = () => { callbacks++; };
+  save('first', 'Second');
+  assert.deepEqual(await read(playback, change), ['https://i.scdn.co/Second']);
+  save('first', 'Second', 1_200);
+  await waitFor(() => reading);
+  save('first', 'Third', 1_300);
+  await delay(50);
+  finish();
+  await waitFor(() => callbacks === 1);
+  assert.deepEqual(await read(playback, change), ['https://i.scdn.co/Third']);
 });

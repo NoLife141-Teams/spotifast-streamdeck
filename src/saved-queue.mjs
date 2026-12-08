@@ -13,7 +13,7 @@ const writeDebounceMs = 25;
 
 export function createSavedQueueReader({ directoryFor = installedDataDirectory, clock = Date.now,
   openFile = open, watchDirectory = watch } = {}) {
-  let filePath, selectedExecutable, saved, playbackKey, blockedVersion;
+  let filePath, selectedExecutable, saved, playbackKey, blockedVersion, matchedSession;
   let watcher, notification, loading, generation = 0, dirty = true, auditAt = 0, directoryAuditAt = 0, retryAt = 0;
 
   function detach() {
@@ -59,25 +59,31 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
     return task;
   }
 
+  function scheduleNotification(active, changed) {
+    if (notification) return;
+    const timer = notification = setTimeout(async () => {
+      if (watcher !== active || notification !== timer) return;
+      if (!dirty) { notification = undefined; return; }
+      const previous = saved;
+      await reload();
+      if (watcher !== active || notification !== timer) return;
+      notification = undefined;
+      if (dirty) scheduleNotification(active, changed);
+      // A resume-position save updates the cached snapshot without waking
+      // playback, unless a new file can unlock a blocked cover.
+      const unblocked = previous && previous.version === blockedVersion && saved?.version !== blockedVersion;
+      if (saved?.cue !== previous?.cue || unblocked) changed();
+    }, writeDebounceMs);
+    timer.unref();
+  }
+
   function subscribe(directory, changed) {
     try {
       // Spotifast replaces session.json atomically, so watch its directory.
       const active = watchDirectory(directory, { persistent: false }, (_event, name) => {
         if (watcher !== active || (name != null && name.toLowerCase() !== 'session.json')) return;
         dirty = true;
-        if (notification) return;
-        notification = setTimeout(async () => {
-          notification = undefined;
-          if (watcher !== active || !dirty) return;
-          const previous = saved;
-          await reload();
-          if (watcher !== active) return;
-          // A resume-position save updates the cached snapshot without waking
-          // playback, unless a new file can unlock a blocked cover.
-          const unblocked = previous && previous.version === blockedVersion && saved?.version !== blockedVersion;
-          if (saved?.cue !== previous?.cue || unblocked) changed();
-        }, writeDebounceMs);
-        notification.unref();
+        scheduleNotification(active, changed);
       });
       watcher = active;
       const lost = () => {
@@ -94,6 +100,7 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
 
   async function read(executable, playback, changed) {
     const requestedGeneration = generation;
+    let trackKey;
     try {
       const now = clock();
       if (!watcher || selectedExecutable !== executable || now >= directoryAuditAt) {
@@ -106,14 +113,16 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
           retryAt = 0;
           filePath = selected;
           selectedExecutable = executable;
-          saved = playbackKey = blockedVersion = undefined;
+          saved = playbackKey = blockedVersion = matchedSession = undefined;
         }
         if (!filePath) return;
         if (!watcher && changed && now >= retryAt) subscribe(directory, changed);
       }
-      const key = JSON.stringify([playback.title, playback.artists, playback.duration, playback.device,
-        playback.commandRevision, playback.shuffle, playback.repeat]);
-      if (playbackKey !== undefined && playbackKey !== key) blockedVersion = saved?.version;
+      trackKey = JSON.stringify([playback.title, playback.artists, playback.album, playback.duration]);
+      const key = JSON.stringify([trackKey, playback.device, playback.commandRevision, playback.shuffle, playback.repeat]);
+      // The watcher may have already read the new track's session before the
+      // status sample. Invalidate the last matched version on a transition.
+      if (playbackKey !== undefined && playbackKey !== key) blockedVersion = matchedSession?.version;
       playbackKey = key;
       if (!watcher || dirty || now >= auditAt || loading) await reload();
     } catch {
@@ -126,10 +135,19 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
     const age = clock() - saved.mtimeMs;
     const advance = playback.position - saved.position;
     if (saved.version === blockedVersion || age < 0 || age > maxAgeMs ||
-        !saved.track || !saved.uri || saved.uri === saved.track || saved.title === playback.title ||
+        !saved.track ||
         saved.shuffle !== playback.shuffle || saved.repeat !== playback.repeat ||
         !Number.isFinite(playback.position) || !Number.isFinite(saved.position) ||
         advance < -positionToleranceMs || advance > age + positionToleranceMs) return;
+    if (matchedSession) {
+      // Status has metadata but no Spotify URI. Reject a change on just one
+      // side until both the player and the saved session agree on a transition.
+      const sameTrack = matchedSession.key === trackKey;
+      const sameSavedTrack = matchedSession.uri === saved.track;
+      if (sameTrack !== sameSavedTrack) return;
+    }
+    matchedSession = { key: trackKey, uri: saved.track, version: saved.version };
+    if (!saved.uri || saved.uri === saved.track || saved.title === playback.title) return;
     return saved.images;
   }
 

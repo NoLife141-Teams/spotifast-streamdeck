@@ -150,7 +150,7 @@ export function createSavedQueueReader({ directoryFor = installedDataDirectory, 
     const advance = playback.position - saved.position;
     if (saved.version === blockedVersion || age < 0 || age > maxAgeMs ||
         !saved.track ||
-        saved.shuffle !== playback.shuffle || saved.repeat !== playback.repeat ||
+        saved.shuffle !== playback.shuffle ||
         !Number.isFinite(playback.position) || !Number.isFinite(saved.position) ||
         advance < -positionToleranceMs || advance > age + positionToleranceMs) return;
     // A stale save can still be near the current position if playback has just

@@ -7,6 +7,22 @@ import spotifyLinks from '../streamdeck/ui/spotify.js';
 
 const EMPTY_CLOCK_FRAME = artworkClockFrame({});
 const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
+const sameHistoryArtwork = (left, right) => (left?.artUrl ?? '') === (right?.artUrl ?? '');
+
+// Spotifast can refine a cached whole-second duration when playback resumes.
+function sameHistoryTrack(left, right) {
+  // A recording whose artwork is still loading must not replace an earlier cover.
+  return samePlaybackTrack(left, right, { allowRoundedDuration: sameHistoryArtwork(left, right) });
+}
+
+function playbackReturnedToStart(previous, current) {
+  const boundaryWindowMs = 5_000;
+  const stillRepeatingTrack = previous?.repeat === 'track' && current.repeat === 'track';
+  return (previous?.state === 'playing' || previous?.state === 'paused') && !stillRepeatingTrack &&
+    Number.isFinite(previous.duration) && previous.duration > 0 &&
+    Number.isFinite(previous.position) && Number.isFinite(current.position) &&
+    current.position <= boundaryWindowMs && previous.position - current.position > boundaryWindowMs;
+}
 
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
@@ -54,16 +70,32 @@ export function createRuntime(streamDeck, {
     previousTracks.length = 0;
     observedTrack = previousRequest = undefined;
   }
-  function observeTrack(snapshot) {
+  function observeTrack(snapshot, previousSnapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    const sameTrack = samePlaybackTrack(observedTrack, snapshot);
+    // A position reset or artwork change can identify a transition that a retained
+    // precise duration would hide. Compare adjacent reported durations when possible.
+    const reportedDuration = previousSnapshot?.duration;
+    const compareReportedDuration = observedTrack && Number.isFinite(reportedDuration) && reportedDuration > 0 &&
+      (playbackReturnedToStart(previousSnapshot, snapshot) || !sameHistoryArtwork(observedTrack, snapshot));
+    const sameTrack = compareReportedDuration
+      ? samePlaybackTrack({ ...observedTrack, duration: reportedDuration }, snapshot)
+      : sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
       artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };
+    if (sameTrack && observedTrack.duration % 1_000 && current.duration % 1_000 === 0) {
+      current.duration = observedTrack.duration;
+    }
     if (observedTrack && !sameTrack) {
-      const rewind = samePlaybackTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
-      const reached = rewind ? previousTracks.findLastIndex((track, index) =>
-        index >= previousTracks.length - rewind.steps && samePlaybackTrack(track, current)) : -1;
+      const rewind = sameHistoryTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
+      let reached = -1;
+      if (rewind) {
+        const firstCandidate = previousTracks.length - rewind.steps;
+        reached = previousTracks.findLastIndex((track, index) => index >= firstCandidate && samePlaybackTrack(track, current));
+        if (reached < 0) {
+          reached = previousTracks.findLastIndex((track, index) => index >= firstCandidate && sameHistoryTrack(track, current));
+        }
+      }
       if (reached >= 0) {
         const remaining = rewind.steps - (previousTracks.length - reached);
         previousTracks.length = reached;
@@ -505,7 +537,7 @@ export function createRuntime(streamDeck, {
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
-          observeTrack(next);
+          observeTrack(next, previous);
           updateDiagnosticConnection(next);
           diagnostics.recordSuccess('status');
           failures = 0;
@@ -587,7 +619,7 @@ export function createRuntime(streamDeck, {
       } else {
         if (['previous', 'next'].includes(args?.[0]) && observedTrack && previousTracks.length) {
           const origin = observedTrack, requestedAt = now();
-          if (samePlaybackTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
+          if (sameHistoryTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
           if (args[0] === 'previous') {
             rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
           } else if (priorRewind) {

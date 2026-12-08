@@ -244,6 +244,43 @@ test('Previous distinguishes recordings of different durations and ignores metad
   assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
 });
 
+test('Previous rewinds when Spotifast refines a cached whole-second duration', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'First', duration: 214_000, artUrl: 'cover-first' });
+  await api.refresh(); await flush();
+
+  Object.assign(client.data, { title: 'Second', duration: 220_000, artUrl: 'cover-second' });
+  await api.refresh(); await flush();
+  Object.assign(client.data, { state: 'playing', duration: 219_864 });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-first'), 'previous'));
+
+  await api.perform({ action, payload: {} }, ['previous']);
+  Object.assign(client.data, { title: 'First', duration: 213_970, artUrl: 'cover-first' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+});
+
+test('Previous retains the precise duration through a rounded read', async t => {
+  const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
+  t.after(() => api.stop());
+  const action = key('previous');
+  callbacks.onWillAppear({ action, payload: { settings: { showPreviousArtwork: true } } });
+  Object.assign(client.data, { title: 'Song', duration: 219_864, artUrl: 'cover-original' });
+  await api.refresh(); await flush();
+
+  client.data.duration = 220_000;
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), 'imgs/previous.png');
+
+  Object.assign(client.data, { duration: 220_397, artUrl: 'cover-variant' });
+  await api.refresh(); await flush();
+  assert.equal(action.images.at(-1), transportArtwork(coverImage('cover-original'), 'previous'));
+});
+
 test('rapid Previous commands reconcile a track reached between status samples', async t => {
   const { api, callbacks, client } = await runtime({ artwork: { async get(url) { return coverImage(url); } } });
   t.after(() => api.stop());

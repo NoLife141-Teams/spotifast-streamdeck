@@ -7,6 +7,8 @@ import spotifyLinks from '../streamdeck/ui/spotify.js';
 
 const EMPTY_CLOCK_FRAME = artworkClockFrame({});
 const transportArtworkSetting = { next: 'showNextArtwork', previous: 'showPreviousArtwork' };
+// Spotifast can refine a cached whole-second duration when playback resumes.
+const sameHistoryTrack = (left, right) => samePlaybackTrack(left, right, { allowRoundedDuration: true });
 
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
@@ -57,13 +59,16 @@ export function createRuntime(streamDeck, {
   function observeTrack(snapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    const sameTrack = samePlaybackTrack(observedTrack, snapshot);
+    const sameTrack = sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
       artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };
+    if (sameTrack && observedTrack.duration % 1_000 && current.duration % 1_000 === 0) {
+      current.duration = observedTrack.duration;
+    }
     if (observedTrack && !sameTrack) {
-      const rewind = samePlaybackTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
+      const rewind = sameHistoryTrack(previousRequest?.origin, observedTrack) && now() <= previousRequest.expires ? previousRequest : undefined;
       const reached = rewind ? previousTracks.findLastIndex((track, index) =>
-        index >= previousTracks.length - rewind.steps && samePlaybackTrack(track, current)) : -1;
+        index >= previousTracks.length - rewind.steps && sameHistoryTrack(track, current)) : -1;
       if (reached >= 0) {
         const remaining = rewind.steps - (previousTracks.length - reached);
         previousTracks.length = reached;
@@ -587,7 +592,7 @@ export function createRuntime(streamDeck, {
       } else {
         if (['previous', 'next'].includes(args?.[0]) && observedTrack && previousTracks.length) {
           const origin = observedTrack, requestedAt = now();
-          if (samePlaybackTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
+          if (sameHistoryTrack(previousRequest?.origin, origin) && previousRequest.expires >= requestedAt) priorRewind = previousRequest;
           if (args[0] === 'previous') {
             rewind = previousRequest = { origin, steps: (priorRewind?.steps ?? 0) + 1, expires: requestedAt + 5_000 };
           } else if (priorRewind) {

@@ -14,6 +14,15 @@ function sameHistoryTrack(left, right) {
   return samePlaybackTrack(left, right, { allowRoundedDuration });
 }
 
+function crossedTrackBoundary(previous, current) {
+  const boundaryWindowMs = 5_000;
+  return previous?.state === 'playing' && previous.repeat !== 'track' &&
+    Number.isFinite(previous.duration) && previous.duration > 0 &&
+    Number.isFinite(previous.position) && Number.isFinite(current.position) &&
+    previous.duration - previous.position <= boundaryWindowMs && current.position <= boundaryWindowMs &&
+    previous.position - current.position > boundaryWindowMs;
+}
+
 export function createRuntime(streamDeck, {
   client = new Spotifast(), artwork = new ArtworkCache(), artworkRenderer = new ArtworkRenderer(),
   timers = { setTimeout, clearTimeout }, now = () => performance.now()
@@ -60,10 +69,12 @@ export function createRuntime(streamDeck, {
     previousTracks.length = 0;
     observedTrack = previousRequest = undefined;
   }
-  function observeTrack(snapshot) {
+  function observeTrack(snapshot, previousSnapshot) {
     if (!snapshot?.title || snapshot.state === 'stopped') { resetPreviousTracks(); return; }
     if (observedTrack && observedTrack.device !== snapshot.device) resetPreviousTracks();
-    const sameTrack = sameHistoryTrack(observedTrack, snapshot);
+    const sameTrack = crossedTrackBoundary(previousSnapshot, snapshot)
+      ? samePlaybackTrack(observedTrack, snapshot)
+      : sameHistoryTrack(observedTrack, snapshot);
     const current = { ...playbackTrack(snapshot, sameTrack ? observedTrack : undefined), device: snapshot.device,
       artUrl: snapshot.artUrl || (sameTrack ? observedTrack.artUrl : undefined) };
     if (sameTrack && observedTrack.duration % 1_000 && current.duration % 1_000 === 0) {
@@ -520,7 +531,7 @@ export function createRuntime(streamDeck, {
           if (!started || !visible.size) break;
           if (config !== configuration) { refreshAgain = true; continue; }
           state = next; sampledAt = now(); online = true; lastError = '';
-          observeTrack(next);
+          observeTrack(next, previous);
           updateDiagnosticConnection(next);
           diagnostics.recordSuccess('status');
           failures = 0;

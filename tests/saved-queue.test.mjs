@@ -59,9 +59,9 @@ test('the watcher coalesces saves and falls back to reads when it stops', async 
   const temporary = path.join(directory, 'session.tmp');
   const executable = path.join(directory, 'spotifast.exe');
   const fakeWatcher = new EventEmitter();
-  let onEvent, callbacks = 0, opens = 0, watches = 0, closes = 0, clockOffset = 0;
+  let onEvent, callbacks = 0, opens = 0, watches = 0, closes = 0, now = 1_800_000_000_000;
   fakeWatcher.close = () => { closes++; };
-  const reader = createSavedQueueReader({ directoryFor: async () => directory, clock: () => Date.now() + clockOffset,
+  const reader = createSavedQueueReader({ directoryFor: async () => directory, clock: () => now,
     openFile: async pathname => { opens++; return open(pathname); },
     watchDirectory(_path, options, listener) { assert.equal(options.persistent, false); watches++; onEvent = listener; return fakeWatcher; } });
   t.after(async () => { reader.stop(); await rm(directory, { recursive: true, force: true }); });
@@ -70,6 +70,9 @@ test('the watcher coalesces saves and falls back to reads when it stops', async 
   async function replace(name, position = 1_000) {
     await writeFile(temporary, JSON.stringify({ last_track: 'spotify:track:current', last_position_ms: position, shuffle_on: false,
       repeat: 'off', last_queue_rows: [{ type: 'track', uri: 'spotify:track:' + name, name, album: { images: [{ url: 'https://i.scdn.co/' + name }] } }] }));
+    // Keep file timestamps and the reader on the same clock on Windows.
+    now += 1_000;
+    await utimes(temporary, new Date(now), new Date(now));
     await rename(temporary, file);
   }
   await replace('first');
@@ -96,7 +99,7 @@ test('the watcher coalesces saves and falls back to reads when it stops', async 
   assert.equal(callbacks, 1, 'A position-only save does not wake playback');
 
   await replace('missed-event');
-  clockOffset += 31_000;
+  now += 31_000;
   assert.deepEqual(await reader.read(executable, playback, changed), ['https://i.scdn.co/missed-event']);
   assert.equal(opens, 4);
   assert.equal(watches, 1, 'The periodic check recovers a dropped notification');

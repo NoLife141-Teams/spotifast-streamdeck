@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        node: [24, 26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,9 +42,9 @@ jobs:
         run: npm run release:check -- "$env:RELEASE_TAG"
       - run: npm run pack
       - run: npm run package:verify
-      - if: startsWith(github.ref, 'refs/tags/v') && matrix.node == 20
+      - if: startsWith(github.ref, 'refs/tags/v') && matrix.node == 24
         run: npm run release:prepare
-      - if: startsWith(github.ref, 'refs/tags/v') && matrix.node == 20
+      - if: startsWith(github.ref, 'refs/tags/v') && matrix.node == 24
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: spotifast-canonical-${{ github.sha }}

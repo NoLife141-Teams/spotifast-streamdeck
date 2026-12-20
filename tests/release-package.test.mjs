@@ -71,11 +71,11 @@ test('release staging refuses an installer changed after testing or the wrong ru
     await writeFile(path.join(root, 'package.json'), '{"version":"1.2.3"}'); await writeFile(path.join(root, 'LICENSE'), 'MIT');
     await writeFile(path.join(root, 'releases/v1.2.3.md'), '## English\nTest\n## Français\nTest');
     await writeFile(path.join(root, 'dist/rocks.spotifast.streamdeck.streamDeckPlugin'), 'tested');
-    const report = { sha256: createHash('sha256').update('tested').digest('hex'), sdkSmoke: 'passed', platform: 'win32', node: 'v20.20.0' };
+    const report = { sha256: createHash('sha256').update('tested').digest('hex'), sdkSmoke: 'passed', platform: 'win32', node: 'v24.0.0' };
     const save = value => writeFile(path.join(root, 'dist/package-verification.json'), JSON.stringify(value));
     await save(report); await prepareRelease(root);
     assert.match(await readFile(path.join(root, 'dist/SHA256SUMS.txt'), 'utf8'), /  LICENSE\n/);
-    await save({ ...report, node: 'v22.0.0' }); await assert.rejects(prepareRelease(root), /exact verified/);
+    await save({ ...report, node: 'v26.0.0' }); await assert.rejects(prepareRelease(root), /exact verified/);
     await save(report); await writeFile(path.join(root, 'dist/rocks.spotifast.streamdeck.streamDeckPlugin'), 'changed');
     await assert.rejects(prepareRelease(root), /exact verified/);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -90,7 +90,7 @@ test('release staging never signs off on installer bytes replaced after its veri
     await writeFile(path.join(root, 'releases/v1.2.3.md'), '## English\nTest\n## Français\nTest');
     await writeFile(path.join(dist, installer), 'tested');
     const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-    const report = { sha256: digest('tested'), sdkSmoke: 'passed', platform: 'win32', node: 'v20.20.0' };
+    const report = { sha256: digest('tested'), sdkSmoke: 'passed', platform: 'win32', node: 'v24.0.0' };
     const reportBytes = JSON.stringify(report);
     await writeFile(path.join(dist, 'package-verification.json'), reportBytes);
     let replaced = false;
@@ -115,9 +115,9 @@ test('CI preserves required PR checks and gates publication on tag plus both run
   const workflow = source.replace(/\r\n/g, '\n');
   assert.equal(workflow.replace(/\n/g, '\r\n').replace(/\r\n/g, '\n'), workflow);
   assert.match(workflow, /branches: \[main\]/); assert.match(workflow, /tags: \['v\*'\]/); assert.match(workflow, /\n  pull_request:\n/);
-  assert.match(workflow, /node: \[20, 22\]/); assert.match(workflow, /\n  check:\n[\s\S]*needs: plugin_checks/);
+  assert.match(workflow, /node: \[24, 26\]/); assert.match(workflow, /\n  check:\n[\s\S]*needs: plugin_checks/);
   assert.match(workflow, /\n  publish:\n    if: github.event_name == 'push' && startsWith\(github.ref, 'refs\/tags\/v'\)\n    needs: check/);
-  assert.match(workflow, /npm run package:verify/); assert.match(workflow, /matrix.node == 20\n        run: npm run release:prepare/);
+  assert.match(workflow, /npm run package:verify/); assert.match(workflow, /matrix.node == 24\n        run: npm run release:prepare/);
   assert.match(workflow, /digest-mismatch: error/); assert.match(workflow, /sha256sum --check --strict SHA256SUMS.txt/);
   assert.match(workflow, /--verify-tag --prerelease/);
   assert.equal((workflow.match(/contents: write/g) || []).length, 1);

@@ -15,7 +15,7 @@ export async function prepareRelease(root = process.cwd()) {
   const report = JSON.parse(reportBytes);
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
   const installerHash = digest(await readFile(path.join(dist, installer)));
-  if (report.sha256 !== installerHash || report.sdkSmoke !== 'passed' || report.platform !== 'win32' || !report.node.startsWith('v20.')) throw new Error('Canonical release must be the exact verified Windows Node 20 installer');
+  if (report.sha256 !== installerHash || report.sdkSmoke !== 'passed' || report.platform !== 'win32' || !report.node.startsWith('v24.')) throw new Error('Canonical release must be the exact verified Windows Node 24 installer');
   await copyFile(path.join(root, 'LICENSE'), path.join(dist, 'LICENSE'));
   await writeFile(path.join(dist, 'RELEASE_NOTES.md'), notes);
   // Bind publication to the bytes already checked above. If staging files are

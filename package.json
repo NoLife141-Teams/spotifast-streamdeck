@@ -19,13 +19,13 @@
     "release:prepare": "node scripts/prepare-release.mjs"
   },
   "dependencies": {
-    "@elgato/streamdeck": "3.0.7",
-    "opentype.js": "2.0.0",
+    "@elgato/streamdeck": "3.0.8",
+    "opentype.js": "2.0.2",
     "sharp": "0.35.6"
   },
   "devDependencies": {
-    "@elgato/cli": "1.10.6",
-    "@zip.js/zip.js": "2.25.1",
+    "@elgato/cli": "1.10.7",
+    "@zip.js/zip.js": "2.27.0",
     "esbuild": "0.28.2"
   },
   "license": "MIT",

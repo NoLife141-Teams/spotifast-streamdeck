@@ -43,6 +43,8 @@ limites du rendu sont détaillés dans le [guide du simulateur](docs/streamdeck-
 
 ### État de la version
 
+[La version stable 0.3.8](releases/v0.3.8.md) utilise Node.js 24, fourni par Stream Deck 7.1 ou plus récent. Les touches et les réglages existants restent compatibles.
+
 La version **0.3.2 bêta** ajoute l’action d’encodeur **Multimedia**, distincte de **Volume (dial)** : les rotations changent de morceau, l’appui lance ou met en pause et l’écran affiche la pochette, le titre, l’artiste, la progression et les commandes tactiles. La rotation de Volume conserve uniquement le réglage du volume. Les essais sur Stream Deck + restent à effectuer. Voir les [notes de version](releases/v0.3.2.md).
 
 La version **0.3.1 bêta** permet de configurer la molette du Stream Deck + pour régler le volume (par défaut) ou changer de morceau : sens horaire = suivant, sens antihoraire = précédent. Les anciens réglages gardent le volume; appui = sourdine et toucher = lecture/pause. Le test sur molette physique reste à effectuer. Voir les [notes de version](releases/v0.3.1.md).
@@ -109,6 +111,8 @@ plugin runtime against a fictional player. See the [simulator guide](docs/stream
 for gestures, scenarios and rendering limitations.
 
 ### Version status
+
+[Stable release 0.3.8](releases/v0.3.8.md) uses Node.js 24, included with Stream Deck 7.1 or later. Existing keys and settings remain compatible.
 
 Version **0.3.2 beta** adds a **Multimedia** encoder action separate from **Volume (dial)**: rotation changes tracks, pressing toggles playback, and the touchscreen shows artwork, title, artist, progress and touch controls. Volume (dial) is now dedicated to volume adjustment. Physical Stream Deck + testing remains necessary. See the [release notes](releases/v0.3.2.md).
 

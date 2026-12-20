@@ -140,7 +140,7 @@ Version 0.2.2 addresses review findings R01–R13: synchronized button states, e
 
 ## Development / Développement
 
-Node.js 20.9.0 or newer is required. Build the installable plugin on Windows x64;
+Node.js 24.0.0 or newer is required. Build the installable plugin on Windows x64;
 the installer includes sharp and its Windows x64 native image libraries.
 
 Downloaded JPEG, PNG and WebP artwork is decoded and reduced once to 144 × 144,
@@ -158,7 +158,7 @@ est limité à huit entrées et 1 Mio de données encodées : une heure pour une
 pochette valide, 30 secondes pour un échec. Les téléchargements restent limités
 à 2 Mio et quatre secondes ; le décodage refuse les images de plus de 8192
 pixels par côté ou 16 mégapixels, avec deux secondes au maximum pour le
-traitement. La compilation du paquet nécessite Windows x64 et Node.js 20.9.0
+traitement. La compilation du paquet nécessite Windows x64 et Node.js 24.0.0
 ou plus récent. Les bibliothèques natives et leurs licences sont incluses.
 
 ```sh
@@ -206,5 +206,5 @@ npm run release:check -- v0.3.0
 ### Candidate validation / Validation des versions candidates
 
 - [Performance baseline / Mesures de référence](docs/PERFORMANCE.md): reproducible synthetic runtime cases and a read-only Windows process sampler; neither substitutes for hardware latency tests.
-- [Release qualification / Qualification de livraison](docs/RELEASE-QUALIFICATION.md): Windows Node 20/22 gates, exact installer verification, tag-only publication, and physical-device checklist.
+- [Release qualification / Qualification de livraison](docs/RELEASE-QUALIFICATION.md): Windows Node 24/26 gates, exact installer verification, tag-only publication, and physical-device checklist.
 - `npm run package:verify` verifies and smoke-tests the actual packed installer without installing it. Ordinary development must not publish a release, create a version tag or replace an existing installation.

@@ -5,7 +5,7 @@
   "description": "English and French Stream Deck controls for Spotifast on Windows",
   "author": "NoLife141-Teams",
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "simulator": "node scripts/simulator/server.mjs",

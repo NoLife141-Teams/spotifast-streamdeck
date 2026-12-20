@@ -73,5 +73,5 @@ await cp(path.join(root, 'third-party'), path.join(output, 'third-party'), { rec
 notices += await readFile(path.join(root, 'third-party/SHARP-LIBVIPS-NOTICES.md'), 'utf8');
 notices += '\nGNU LGPLv3 and GPLv3 texts and native source links are included in third-party/.\n';
 await writeFile(path.join(output, 'THIRD_PARTY_NOTICES.txt'), notices);
-await build({ entryPoints: [path.join(root, 'src/plugin.mjs')], outfile: path.join(output, 'bin/plugin.js'), bundle: true, external: ['sharp'], platform: 'node', format: 'cjs', target: 'node20', legalComments: 'eof' });
+await build({ entryPoints: [path.join(root, 'src/plugin.mjs')], outfile: path.join(output, 'bin/plugin.js'), bundle: true, external: ['sharp'], platform: 'node', format: 'cjs', target: 'node24', legalComments: 'eof' });
 console.log('Built ' + path.relative(root, output) + ' (English + French)');
